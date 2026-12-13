@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:wifi_guardian_app/main.dart';
 import 'package:wifi_guardian_app/models/device_model.dart';
 import 'package:wifi_guardian_app/models/security_model.dart';
 import 'package:wifi_guardian_app/services/anomaly_detection_service.dart';
@@ -79,5 +80,10 @@ void main() {
     ]);
     expect(stats.jitterMs, 8.0);
     expect(stats.packetLossRate, 0.0);
+  });
+
+  testWidgets('app boots and renders main dashboard', (tester) async {
+    await tester.pumpWidget(const WifiGuardianApp());
+    expect(find.textContaining('Wi-Fi'), findsWidgets);
   });
 }

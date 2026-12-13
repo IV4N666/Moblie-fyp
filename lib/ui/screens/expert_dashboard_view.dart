@@ -76,8 +76,8 @@ class ExpertDashboardView extends StatelessWidget {
 
   void _showEngineTuningModal(BuildContext context) {
     final settings = AppSettingsService();
-    double timeout = settings.portScanTimeoutMs.toDouble();
-    double workers = settings.maxParallelSockets.toDouble();
+    double timeout = settings.portScanTimeoutMs.clamp(80, 800).toDouble();
+    double workers = settings.maxParallelSockets.clamp(5, 25).toDouble();
 
     showModalBottomSheet(
       context: context,
@@ -142,7 +142,7 @@ class ExpertDashboardView extends StatelessWidget {
                 ],
               ),
               Slider(
-                value: workers.clamp(5.0, 25.0),
+                value: workers,
                 min: 5,
                 max: 25,
                 divisions: 4,

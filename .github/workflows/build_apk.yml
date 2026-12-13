@@ -54,13 +54,26 @@ jobs:
         run: flutter pub get
 
       - name: Run Smoke Tests
-        run: flutter test
+        run: |
+          set -o pipefail
+          if ! flutter test 2>&1 | tee /tmp/test.log; then
+            ERR=$(grep -E "(Error:|Exception|Failed)" /tmp/test.log | head -n 12 | tr '\n' ' ')
+            echo "::error title=Smoke Test Failure::${ERR}"
+            exit 1
+          fi
 
       - name: Generate Custom App Launcher Icons
         run: dart run flutter_launcher_icons
 
       - name: Build Android Release APK
-        run: flutter build apk --release --no-tree-shake-icons
+        run: |
+          set -o pipefail
+          if ! flutter build apk --release --no-tree-shake-icons 2>&1 | tee /tmp/apk.log; then
+            ERR=$(grep -E "(Error:|Exception|FAILURE:|What went wrong|e:|error:)" /tmp/apk.log | head -n 15 | tr '\n' ' ')
+            TAIL=$(tail -n 18 /tmp/apk.log | tr '\n' ' ')
+            echo "::error title=APK Build Error::${ERR} || ${TAIL}"
+            exit 1
+          fi
 
       - name: Rename APK for Release
         run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.apk
