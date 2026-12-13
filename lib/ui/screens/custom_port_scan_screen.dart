@@ -1,18 +1,25 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import '../../models/security_model.dart';
+import '../../services/scanner_service.dart';
+import '../../services/vulnerability_db.dart';
 
 class CustomPortResult {
   final int port;
   final String service;
   final bool isOpen;
   final int latencyMs;
+  final String? banner;
+  final SecurityVulnerability? vulnerability;
 
   const CustomPortResult({
     required this.port,
     required this.service,
     required this.isOpen,
     required this.latencyMs,
+    this.banner,
+    this.vulnerability,
   });
 }
 
@@ -38,7 +45,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
   bool _cancelRequested = false;
   int _scannedCount = 0;
   int _totalPorts = 0;
-  double _timeoutMs = 200.0;
+  double _timeoutMs = 220.0;
 
   final List<CustomPortResult> _results = [];
 
@@ -51,7 +58,8 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
   void initState() {
     super.initState();
     _ipController = TextEditingController(text: widget.initialIp);
-    _portsController = TextEditingController(text: '21, 22, 23, 80, 443, 554, 1883, 3389, 8080, 9100');
+    _portsController = TextEditingController(
+        text: '21, 22, 23, 80, 443, 554, 1883, 3389, 8080, 9100');
   }
 
   @override
@@ -80,8 +88,12 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
         if (rangeParts.length == 2) {
           final start = int.tryParse(rangeParts[0].trim());
           final end = int.tryParse(rangeParts[1].trim());
-          if (start != null && end != null && start <= end && start >= 1 && end <= 65535) {
-            final limitEnd = (end - start > 500) ? start + 500 : end; // Prevent UI freeze on extreme ranges
+          if (start != null &&
+              end != null &&
+              start <= end &&
+              start >= 1 &&
+              end <= 65535) {
+            final limitEnd = (end - start > 500) ? start + 500 : end;
             for (int p = start; p <= limitEnd; p++) {
               ports.add(p);
             }
@@ -99,32 +111,76 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
 
   String _lookupServiceName(int port) {
     switch (port) {
-      case 21: return 'FTP';
-      case 22: return 'SSH';
-      case 23: return 'Telnet';
-      case 25: return 'SMTP';
-      case 53: return 'DNS';
-      case 80: return 'HTTP';
-      case 110: return 'POP3';
-      case 143: return 'IMAP';
-      case 443: return 'HTTPS';
-      case 445: return 'SMB';
-      case 554: return 'RTSP';
-      case 1883: return 'MQTT';
-      case 1900: return 'UPnP';
-      case 2323: return 'IoT Telnet';
-      case 3306: return 'MySQL';
-      case 3389: return 'RDP';
-      case 5432: return 'PostgreSQL';
-      case 5683: return 'CoAP';
-      case 5900: return 'VNC';
-      case 6379: return 'Redis';
-      case 8000: return 'Hikvision/Dev Server';
-      case 8080: return 'HTTP-Alt';
-      case 9100: return 'JetDirect Print';
-      case 27017: return 'MongoDB';
-      case 37777: return 'Dahua DVR';
-      default: return 'Custom Port';
+      case 21:
+        return 'FTP';
+      case 22:
+        return 'SSH';
+      case 23:
+        return 'Telnet';
+      case 25:
+        return 'SMTP';
+      case 53:
+        return 'DNS';
+      case 69:
+        return 'TFTP';
+      case 80:
+        return 'HTTP';
+      case 110:
+        return 'POP3';
+      case 143:
+        return 'IMAP';
+      case 161:
+        return 'SNMP';
+      case 443:
+        return 'HTTPS';
+      case 445:
+        return 'SMB';
+      case 554:
+        return 'RTSP';
+      case 1883:
+        return 'MQTT';
+      case 1900:
+        return 'UPnP';
+      case 1935:
+        return 'RTMP';
+      case 2323:
+        return 'IoT Telnet';
+      case 3306:
+        return 'MySQL';
+      case 3389:
+        return 'RDP';
+      case 5353:
+        return 'mDNS';
+      case 5432:
+        return 'PostgreSQL';
+      case 5683:
+        return 'CoAP';
+      case 5900:
+        return 'VNC';
+      case 6379:
+        return 'Redis';
+      case 8000:
+        return 'Hikvision/HTTP';
+      case 8080:
+        return 'HTTP-Alt';
+      case 8081:
+        return 'MJPEG/WebCam';
+      case 8443:
+        return 'HTTPS-Alt';
+      case 8554:
+        return 'RTSP-Alt';
+      case 8883:
+        return 'MQTTS';
+      case 8888:
+        return 'HTTP-Proxy';
+      case 9100:
+        return 'JetDirect Print';
+      case 27017:
+        return 'MongoDB';
+      case 37777:
+        return 'Dahua DVR';
+      default:
+        return 'TCP Service';
     }
   }
 
@@ -140,7 +196,8 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
     final ports = _parsePorts(_portsController.text);
     if (ports.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please specify valid ports (e.g., 80, 443 or 1-100).')),
+        const SnackBar(
+            content: Text('Please specify valid ports (e.g., 80, 443 or 1-100).')),
       );
       return;
     }
@@ -157,10 +214,12 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
     for (int i = 0; i < ports.length; i += batchSize) {
       if (_cancelRequested) break;
 
-      final batch = ports.sublist(i, (i + batchSize > ports.length) ? ports.length : i + batchSize);
+      final batch = ports.sublist(
+          i, (i + batchSize > ports.length) ? ports.length : i + batchSize);
       final batchResults = await Future.wait(batch.map((port) async {
         final sw = Stopwatch()..start();
         bool isOpen = false;
+        String? banner;
         try {
           final socket = await Socket.connect(
             targetIp,
@@ -168,8 +227,9 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
             timeout: Duration(milliseconds: _timeoutMs.toInt()),
           );
           sw.stop();
-          socket.destroy();
           isOpen = true;
+          banner = await ScannerService.tryGrabBanner(socket, targetIp, port);
+          socket.destroy();
         } catch (_) {
           sw.stop();
         }
@@ -179,6 +239,9 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
           service: _lookupServiceName(port),
           isOpen: isOpen,
           latencyMs: sw.elapsedMilliseconds,
+          banner: banner,
+          vulnerability:
+              isOpen ? VulnerabilityDatabase.getVulnerabilityForPort(port) : null,
         );
       }));
 
@@ -197,7 +260,8 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
       final openCount = _results.where((r) => r.isOpen).length;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Port scan finished: $openCount open port(s) found out of $_scannedCount checked.'),
+          content: Text(
+              'Port & banner probe finished: $openCount open port(s) out of $_scannedCount checked.'),
           backgroundColor: primaryWarm,
         ),
       );
@@ -219,9 +283,12 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
     return Scaffold(
       backgroundColor: backgroundWarm,
       appBar: AppBar(
-        title: const Text(
-          'Custom Port Range Scanner',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: textDark),
+        title: Text(
+          widget.initialDeviceName != null
+              ? 'Port Probe • ${widget.initialDeviceName}'
+              : 'Custom Port & Banner Scanner',
+          style: const TextStyle(
+              fontWeight: FontWeight.bold, fontSize: 17, color: textDark),
         ),
         backgroundColor: backgroundWarm,
         elevation: 0,
@@ -230,7 +297,6 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
       body: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         children: [
-          // Target Configuration Card
           Container(
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
@@ -242,8 +308,9 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Target Host',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: textDark),
+                  'Target Host IPv4',
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 14, color: textDark),
                 ),
                 const SizedBox(height: 6),
                 TextField(
@@ -251,18 +318,23 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                   enabled: !_isScanning,
                   decoration: InputDecoration(
                     hintText: 'e.g. 192.168.1.1',
-                    prefixIcon: const Icon(Icons.computer_rounded, color: primaryWarm),
+                    prefixIcon:
+                        const Icon(Icons.computer_rounded, color: primaryWarm),
                     filled: true,
                     fillColor: backgroundWarm,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none),
                   ),
                 ),
                 const SizedBox(height: 14),
 
                 const Text(
-                  'Ports or Range (Comma-separated or Range)',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: textDark),
+                  'Ports or Range (Comma-separated or Range up to 500)',
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 14, color: textDark),
                 ),
                 const SizedBox(height: 6),
                 TextField(
@@ -270,37 +342,43 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                   enabled: !_isScanning,
                   decoration: InputDecoration(
                     hintText: 'e.g. 80, 443, 8080 or 1-100',
-                    prefixIcon: const Icon(Icons.numbers_rounded, color: primaryWarm),
+                    prefixIcon:
+                        const Icon(Icons.numbers_rounded, color: primaryWarm),
                     filled: true,
                     fillColor: backgroundWarm,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none),
                   ),
                 ),
 
                 const SizedBox(height: 12),
 
-                // Quick Preset Chips
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    _buildPresetChip('Web & SSH', '22, 80, 443, 8080'),
+                    _buildPresetChip('Web & SSH', '22, 80, 443, 8080, 8443'),
                     _buildPresetChip('Databases', '3306, 5432, 6379, 27017'),
-                    _buildPresetChip('IoT / Camera', '554, 1883, 1900, 2323, 37777, 8000'),
-                    _buildPresetChip('Remote Admin', '22, 3389, 5900'),
-                    _buildPresetChip('Range 1-100', '1-100'),
+                    _buildPresetChip(
+                        'IoT & Cameras', '554, 1883, 1900, 2323, 8000, 8081, 37777'),
+                    _buildPresetChip('Remote Admin', '22, 23, 445, 3389, 5900'),
+                    _buildPresetChip('Top 1-100', '1-100'),
                   ],
                 ),
 
                 const SizedBox(height: 14),
 
-                // Timeout Slider
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('Socket Probe Timeout:', style: TextStyle(fontSize: 13, color: textDark)),
-                    Text('${_timeoutMs.toInt()} ms', style: const TextStyle(fontWeight: FontWeight.bold, color: primaryWarm)),
+                    const Text('Socket Connect Timeout:',
+                        style: TextStyle(fontSize: 13, color: textDark)),
+                    Text('${_timeoutMs.toInt()} ms',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, color: primaryWarm)),
                   ],
                 ),
                 Slider(
@@ -310,26 +388,30 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                   divisions: 19,
                   activeColor: primaryWarm,
                   inactiveColor: Colors.grey.shade300,
-                  onChanged: _isScanning ? null : (v) => setState(() => _timeoutMs = v),
+                  onChanged:
+                      _isScanning ? null : (v) => setState(() => _timeoutMs = v),
                 ),
 
-                // Action Buttons
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: _isScanning ? Colors.red.shade700 : primaryWarm,
+                      backgroundColor:
+                          _isScanning ? Colors.red.shade700 : primaryWarm,
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
                     ),
                     onPressed: _isScanning ? _stopScan : _startScan,
-                    icon: Icon(_isScanning ? Icons.stop_rounded : Icons.radar_rounded),
+                    icon: Icon(
+                        _isScanning ? Icons.stop_rounded : Icons.radar_rounded),
                     label: Text(
                       _isScanning
                           ? 'Stop Scan ($_scannedCount / $_totalPorts)'
-                          : 'Probe Specified Ports',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                          : 'Probe Ports & Grab Banners',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold, fontSize: 15),
                     ),
                   ),
                 ),
@@ -339,69 +421,140 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
 
           const SizedBox(height: 16),
 
-          // Results Section
           if (_results.isNotEmpty) ...[
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  'Scan Results (${openPorts.length} Open, ${closedPorts.length} Closed)',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
+                  'Results (${openPorts.length} Open, ${closedPorts.length} Closed)',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
                 ),
                 if (_isScanning)
                   const SizedBox(
                     width: 16,
                     height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: primaryWarm),
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: primaryWarm),
                   ),
               ],
             ),
             const SizedBox(height: 10),
 
-            // Open Ports Cards (Highlighted)
             if (openPorts.isNotEmpty)
-              ...openPorts.map((r) => Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFE8F5E9),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0xFFC8E6C9)),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.lock_open_rounded, color: Colors.green, size: 20),
-                            const SizedBox(width: 10),
-                            Text(
-                              'Port ${r.port}',
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1B5E20)),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '(${r.service})',
-                              style: TextStyle(fontSize: 13, color: Colors.green.shade800),
-                            ),
-                          ],
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.green.shade700,
-                            borderRadius: BorderRadius.circular(6),
+              ...openPorts.map((r) {
+                final vuln = r.vulnerability;
+                final isRisky = vuln != null && vuln.penaltyPoints > 0;
+                final borderColor = isRisky
+                    ? const Color(0xFFF3D5B5)
+                    : const Color(0xFFC8E6C9);
+                final bgColor = isRisky
+                    ? const Color(0xFFFFF8F2)
+                    : const Color(0xFFE8F5E9);
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  decoration: BoxDecoration(
+                    color: bgColor,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                isRisky
+                                    ? Icons.warning_amber_rounded
+                                    : Icons.lock_outline_rounded,
+                                color: isRisky
+                                    ? const Color(0xFFD97706)
+                                    : Colors.green.shade700,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Port ${r.port}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                  color: textDark,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '(${r.service})',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: Colors.grey.shade800,
+                                ),
+                              ),
+                            ],
                           ),
-                          child: Text(
-                            'OPEN • ${r.latencyMs}ms',
-                            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                          Row(
+                            children: [
+                              if (isRisky)
+                                Container(
+                                  margin: const EdgeInsets.only(right: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFC53030),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    '${vuln.riskLevel.displayName} • CVSS ${vuln.cvssScore}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: isRisky
+                                      ? const Color(0xFFD97706)
+                                      : Colors.green.shade700,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  'OPEN • ${r.latencyMs}ms',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      if (r.banner != null && r.banner!.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          'Banner: ${r.banner}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            color: primaryWarm,
                           ),
                         ),
                       ],
-                    ),
-                  )),
+                    ],
+                  ),
+                );
+              }),
 
-            // Closed Ports Collapsible Summary
             if (closedPorts.isNotEmpty)
               ExpansionTile(
                 title: Text(
@@ -423,7 +576,10 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                           .map((r) => Chip(
                                 visualDensity: VisualDensity.compact,
                                 backgroundColor: backgroundWarm,
-                                label: Text('Port ${r.port} (closed)', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                                label: Text('Port ${r.port} (closed)',
+                                    style: TextStyle(
+                                        fontSize: 11,
+                                        color: Colors.grey.shade600)),
                               ))
                           .toList(),
                     ),
@@ -439,10 +595,13 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
   Widget _buildPresetChip(String label, String ports) {
     final isSelected = _portsController.text == ports;
     return ActionChip(
-      label: Text(label, style: TextStyle(fontSize: 12, color: isSelected ? Colors.white : textDark)),
+      label: Text(label,
+          style: TextStyle(
+              fontSize: 12, color: isSelected ? Colors.white : textDark)),
       backgroundColor: isSelected ? primaryWarm : backgroundWarm,
       elevation: 0,
-      side: BorderSide(color: isSelected ? primaryWarm : const Color(0xFFD7CCC8)),
+      side: BorderSide(
+          color: isSelected ? primaryWarm : const Color(0xFFD7CCC8)),
       onPressed: _isScanning ? null : () => _applyPreset(ports),
     );
   }

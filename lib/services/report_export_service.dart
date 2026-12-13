@@ -1,3 +1,4 @@
+import 'dart:convert';
 import '../models/device_model.dart';
 import '../models/security_model.dart';
 import 'vulnerability_db.dart';
@@ -8,7 +9,7 @@ class ReportExportService {
     final buffer = StringBuffer();
     final dateStr = audit.scanTimestamp.toLocal().toString().split('.')[0];
 
-    buffer.writeln('# 🛡️ IoT Security Audit Report');
+    buffer.writeln('# 🛡️ Wi-Fi Security Guardian — Network Security Audit Report');
     buffer.writeln();
     buffer.writeln('**Generated on:** $dateStr');
     buffer.writeln('**Target Network (SSID):** ${audit.wifiSsid ?? "Unknown"}');
@@ -22,11 +23,11 @@ class ReportExportService {
     // Executive Summary
     buffer.writeln('## 📊 Executive Summary');
     buffer.writeln();
-    buffer.writeln('- **Overall Security Score:** **${audit.overallScore} / 100**');
+    buffer.writeln('- **Overall Security Hygiene Score:** **${audit.overallScore} / 100**');
     buffer.writeln('- **Risk Classification:** **${audit.scoreHealthRating}** (${audit.scoreDescription})');
     buffer.writeln('- **Total Devices Scanned:** ${audit.devices.length}');
     buffer.writeln('- **Vulnerable Devices:** ${audit.devices.where((d) => (d as DiscoveredDevice).hasIssues).length}');
-    buffer.writeln('- **Total Open Vulnerabilities:** ${audit.allIssues.length}');
+    buffer.writeln('- **Unique Vulnerability Types:** ${audit.allIssues.length}');
     buffer.writeln('  - Critical Risks: ${audit.criticalIssueCount}');
     buffer.writeln('  - High Risks: ${audit.highIssueCount}');
     buffer.writeln('  - Medium Risks: ${audit.mediumIssueCount}');
@@ -38,16 +39,18 @@ class ReportExportService {
     // Device Inventory Table
     buffer.writeln('## 📱 Device Discovery & Scan Results');
     buffer.writeln();
-    buffer.writeln('| # | IP Address | MAC Address | Manufacturer / Vendor | Score | Risk Level |');
-    buffer.writeln('| :--- | :--- | :--- | :--- | :--- | :--- |');
+    buffer.writeln('| # | IP Address | MAC Address | Device / Manufacturer | Trusted | Score | Risk Tier |');
+    buffer.writeln('| :--- | :--- | :--- | :--- | :--- | :--- | :--- |');
 
     int counter = 1;
     for (final dev in audit.devices) {
       final device = dev as DiscoveredDevice;
-      final devScore = (100 - device.riskScoreDeduction).clamp(0, 100);
+      final devScore = device.securityScore;
       final tier = SecurityTierExtension.fromScore(devScore);
       final mac = device.macAddress ?? 'N/A';
-      buffer.writeln('| $counter | ${device.ip} | $mac | ${device.vendor} (${device.displayName}) | $devScore/100 | ${tier.displayName} |');
+      final trustedStr = device.isTrusted ? 'Yes' : 'No';
+      buffer.writeln(
+          '| $counter | `${device.ip}` | `$mac` | ${device.displayName} (${device.vendor}) | $trustedStr | $devScore/100 | **${tier.displayName}** |');
       counter++;
     }
     buffer.writeln();
@@ -55,7 +58,7 @@ class ReportExportService {
     buffer.writeln();
 
     // Detailed Device Assessments
-    buffer.writeln('## 🔍 Detailed Device Assessments');
+    buffer.writeln('## 🔍 Detailed Vulnerability & Technical Intelligence');
     buffer.writeln();
 
     final riskyDevices = audit.devices
@@ -69,28 +72,39 @@ class ReportExportService {
     } else {
       int itemCounter = 1;
       for (final device in riskyDevices) {
-        final devScore = (100 - device.riskScoreDeduction).clamp(0, 100);
+        final devScore = device.securityScore;
         final tier = SecurityTierExtension.fromScore(devScore);
 
-        buffer.writeln('### Device $itemCounter: ${device.ip} (${device.displayName})');
+        buffer.writeln('### Device $itemCounter: ${device.displayName} (`${device.ip}`)');
+        buffer.writeln('- **Category:** ${device.categoryDisplayName}');
         buffer.writeln('- **MAC Address:** ${device.macAddress ?? "Unknown"}');
         buffer.writeln('- **Manufacturer:** ${device.vendor}');
-        buffer.writeln('- **Security Score:** **$devScore / 100**');
-        buffer.writeln('- **Risk Level:** **${tier.displayName}**');
+        buffer.writeln('- **Round-Trip Latency:** ${device.responseTimeMs} ms');
+        buffer.writeln('- **Device Security Score:** **$devScore / 100 (${tier.displayName})**');
         buffer.writeln();
 
-        buffer.writeln('**Open Ports & Identified Risks:**');
-        buffer.writeln('| Port | Service | Risk Level | Severity Penalty |');
-        buffer.writeln('| :--- | :--- | :--- | :--- |');
+        buffer.writeln('**Open Ports & Technical Classification:**');
+        buffer.writeln('| Port | Vulnerability | Risk | CVSS v3.1 | CWE / OWASP IoT | Penalty |');
+        buffer.writeln('| :--- | :--- | :--- | :--- | :--- | :--- |');
         for (final vuln in device.vulnerabilities) {
-          buffer.writeln('| ${vuln.affectedPort} | ${vuln.title} | ${vuln.riskLevel.displayName} | -${vuln.penaltyPoints} |');
+          buffer.writeln(
+              '| ${vuln.transportProtocol} | ${vuln.title} | ${vuln.riskLevel.displayName} | ${vuln.cvssScore} | ${vuln.cweId.split(":").first} / ${vuln.owaspIotCategory.split(":").first} | -${vuln.penaltyPoints} |');
         }
         buffer.writeln();
 
-        buffer.writeln('**Actionable Remediation Recommendations:**');
+        final banners = device.openPorts.where((p) => p.banner != null && p.banner!.isNotEmpty).toList();
+        if (banners.isNotEmpty) {
+          buffer.writeln('**Observed Service Banners:**');
+          for (final p in banners) {
+            buffer.writeln('  - Port `${p.port}`: `${p.banner}`');
+          }
+          buffer.writeln();
+        }
+
+        buffer.writeln('**Step-by-Step Remediation Guide:**');
         for (final vuln in device.vulnerabilities) {
           for (final step in vuln.howToFixSteps) {
-            buffer.writeln('  - **${step.action}**: ${step.details}');
+            buffer.writeln('  - **[Port ${vuln.affectedPort}] ${step.action}**: ${step.details}');
           }
         }
         buffer.writeln();
@@ -99,16 +113,83 @@ class ReportExportService {
       }
     }
 
-    buffer.writeln('## 🛡️ General Home Network Hardening');
-    buffer.writeln('1. Change default administrative passwords on all routers, cameras, and IoT bridges.');
-    buffer.writeln('2. Disable unnecessary management services (Telnet, unencrypted HTTP, UPnP, RAW printing).');
-    buffer.writeln('3. Isolate IoT appliances and cameras onto a segregated Guest Wi-Fi / VLAN.');
-    buffer.writeln('4. Enforce encrypted protocols (SSH, HTTPS, SFTP, MQTTS with TLS).');
-    buffer.writeln('5. Apply manufacturer security patches and firmware updates regularly.');
+    buffer.writeln('## 🛡️ General Home Network Hardening Checklist');
+    buffer.writeln('1. Change default administrative passwords on all routers, cameras, and IoT hubs.');
+    buffer.writeln('2. Disable unnecessary cleartext services (Telnet, plain HTTP, FTP, UPnP, RAW 9100).');
+    buffer.writeln('3. Isolate smart home appliances and IP cameras onto a separate Guest Wi-Fi / IoT VLAN.');
+    buffer.writeln('4. Enforce encrypted protocols (WPA2-AES/WPA3, HTTPS, SSH, SFTP, MQTTS over TLS).');
+    buffer.writeln('5. Keep router and smart device firmware updated regularly.');
     buffer.writeln();
-    buffer.writeln('*Report generated by Wi-Fi Security Guardian (Mobile FYP).*');
+    buffer.writeln('*Report generated by Wi-Fi Security Guardian.*');
 
     return buffer.toString();
+  }
+
+  /// Generates structured JSON export for professional SIEM / automated compliance workflows
+  static String generateJsonReport(NetworkAuditResult audit) {
+    final devices = audit.devices.cast<DiscoveredDevice>().toList();
+    final payload = {
+      'reportVersion': '2.0',
+      'generator': 'Wi-Fi Security Guardian',
+      'generatedAt': audit.scanTimestamp.toIso8601String(),
+      'network': {
+        'ssid': audit.wifiSsid ?? 'Home Wi-Fi',
+        'subnet': '${audit.subnet}.0/24',
+        'gatewayIp': audit.gatewayIp,
+        'auditorIp': audit.localIp,
+      },
+      'summary': {
+        'overallScore': audit.overallScore,
+        'tier': audit.scoreHealthRating,
+        'tierDescription': audit.scoreDescription,
+        'totalDevices': devices.length,
+        'vulnerableDevices': devices.where((d) => d.hasIssues).length,
+        'severityCounts': {
+          'critical': audit.criticalIssueCount,
+          'high': audit.highIssueCount,
+          'medium': audit.mediumIssueCount,
+          'low': audit.lowIssueCount,
+        },
+      },
+      'devices': devices.map((d) {
+        final devScore = d.securityScore;
+        return {
+          'ip': d.ip,
+          'macAddress': d.macAddress,
+          'displayName': d.displayName,
+          'hostname': d.hostname,
+          'vendor': d.vendor,
+          'category': d.category.name,
+          'isTrusted': d.isTrusted,
+          'responseTimeMs': d.responseTimeMs,
+          'securityScore': devScore,
+          'riskTier': SecurityTierExtension.fromScore(devScore).displayName,
+          'openPorts': d.openPorts
+              .map((p) => {
+                    'port': p.port,
+                    'serviceName': p.serviceName,
+                    'isSecure': p.isSecure,
+                    if (p.banner != null) 'banner': p.banner,
+                  })
+              .toList(),
+          'vulnerabilities': d.vulnerabilities
+              .map((v) => {
+                    'id': v.id,
+                    'port': v.affectedPort,
+                    'protocol': v.transportProtocol,
+                    'title': v.title,
+                    'riskLevel': v.riskLevel.displayName,
+                    'penaltyPoints': v.penaltyPoints,
+                    'cvssScore': v.cvssScore,
+                    'cvssVector': v.cvssVector,
+                    'cwe': v.cweId,
+                    'owaspIot': v.owaspIotCategory,
+                  })
+              .toList(),
+        };
+      }).toList(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(payload);
   }
 
   /// Generates a standalone, beautiful HTML Audit Report matching Figures 4.7–4.10
@@ -124,12 +205,18 @@ class ReportExportService {
     int criticalCount = 0;
 
     for (final d in devices) {
-      final s = (100 - d.riskScoreDeduction).clamp(0, 100);
-      if (s >= 90) excellentCount++;
-      else if (s >= 75) goodCount++;
-      else if (s >= 60) fairCount++;
-      else if (s >= 40) poorCount++;
-      else criticalCount++;
+      final s = d.securityScore;
+      if (s >= 90) {
+        excellentCount++;
+      } else if (s >= 75) {
+        goodCount++;
+      } else if (s >= 60) {
+        fairCount++;
+      } else if (s >= 40) {
+        poorCount++;
+      } else {
+        criticalCount++;
+      }
     }
 
     final buffer = StringBuffer();
@@ -138,13 +225,13 @@ class ReportExportService {
     buffer.writeln('<head>');
     buffer.writeln('<meta charset="UTF-8">');
     buffer.writeln('<meta name="viewport" content="width=device-width, initial-scale=1.0">');
-    buffer.writeln('<title>IoT Security Audit Report</title>');
+    buffer.writeln('<title>Wi-Fi Security Guardian — Audit Report</title>');
     buffer.writeln('<style>');
     buffer.writeln('body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #faf8f5; color: #3e2723; margin: 0; padding: 24px; }');
-    buffer.writeln('.container { max-width: 900px; margin: 0 auto; background: #fff; border-radius: 18px; box-shadow: 0 4px 20px rgba(109,76,65,0.08); overflow: hidden; border: 1px solid #eae2dc; }');
+    buffer.writeln('.container { max-width: 920px; margin: 0 auto; background: #fff; border-radius: 18px; box-shadow: 0 4px 20px rgba(109,76,65,0.08); overflow: hidden; border: 1px solid #eae2dc; }');
     buffer.writeln('.header { background: linear-gradient(135deg, #6d4c41 0%, #8d6e63 100%); color: #fff; padding: 28px; text-align: center; }');
     buffer.writeln('.header h1 { margin: 0 0 6px 0; font-size: 24px; letter-spacing: -0.3px; }');
-    buffer.writeln('.header p { margin: 0; font-size: 13px; opacity: 0.9; }');
+    buffer.writeln('.header p { margin: 0; font-size: 13px; opacity: 0.92; }');
     buffer.writeln('.content { padding: 26px; }');
     buffer.writeln('h2 { font-size: 17px; color: #4e342e; border-bottom: 2px solid #f5efeb; padding-bottom: 8px; margin-top: 24px; }');
     buffer.writeln('table { width: 100%; border-collapse: collapse; margin-top: 12px; margin-bottom: 20px; font-size: 13px; }');
@@ -166,24 +253,23 @@ class ReportExportService {
     buffer.writeln('.device-card { background: #fff; border: 1px solid #eae2dc; border-radius: 14px; padding: 16px; margin-bottom: 16px; }');
     buffer.writeln('.device-title { font-size: 15px; font-weight: bold; color: #4e342e; margin-bottom: 6px; }');
     buffer.writeln('.rec-list { margin: 8px 0 0 16px; padding: 0; font-size: 13px; line-height: 1.5; color: #5d4037; }');
+    buffer.writeln('.meta-pill { display: inline-block; background: #faf8f5; border: 1px solid #eae2dc; border-radius: 6px; padding: 2px 6px; font-size: 11px; font-family: monospace; margin-right: 4px; }');
     buffer.writeln('</style>');
     buffer.writeln('</head>');
     buffer.writeln('<body>');
     buffer.writeln('<div class="container">');
 
-    // Header
     buffer.writeln('<div class="header">');
-    buffer.writeln('<h1>🛡️ IoT Security Audit Report</h1>');
-    buffer.writeln('<p>Generated: $dateStr | Network: ${audit.wifiSsid ?? "Local Wi-Fi"} (${audit.subnet}.0/24)</p>');
+    buffer.writeln('<h1>🛡️ Wi-Fi Security Guardian — Audit Report</h1>');
+    buffer.writeln('<p>Generated: $dateStr | Network: ${_esc(audit.wifiSsid ?? "Local Wi-Fi")} (${audit.subnet}.0/24)</p>');
     buffer.writeln('</div>');
 
     buffer.writeln('<div class="content">');
 
-    // Executive Summary
     buffer.writeln('<h2>📊 Executive Summary</h2>');
     buffer.writeln('<table>');
     buffer.writeln('<tr><td><strong>Total Devices Scanned</strong></td><td>${devices.length}</td></tr>');
-    buffer.writeln('<tr><td><strong>Average Security Score</strong></td><td><strong>${audit.overallScore}/100 — ${audit.scoreHealthRating}</strong></td></tr>');
+    buffer.writeln('<tr><td><strong>Network Security Hygiene Score</strong></td><td><strong>${audit.overallScore}/100 — ${audit.scoreHealthRating}</strong> (${_esc(audit.scoreDescription)})</td></tr>');
     buffer.writeln('<tr><td>Excellent (90–100)</td><td>$excellentCount</td></tr>');
     buffer.writeln('<tr><td>Good (75–89)</td><td>$goodCount</td></tr>');
     buffer.writeln('<tr><td>Fair (60–74)</td><td>$fairCount</td></tr>');
@@ -191,49 +277,56 @@ class ReportExportService {
     buffer.writeln('<tr><td>Critical (&lt;40)</td><td>$criticalCount</td></tr>');
     buffer.writeln('</table>');
 
-    // Risk Level Distribution
     final totalDevs = devices.isEmpty ? 1 : devices.length;
     buffer.writeln('<h2>📈 Risk Level Distribution</h2>');
-    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#2d6a4f">Excellent (90-100)</span><div class="bar-track"><div class="bar-fill" style="width:${(excellentCount/totalDevs*100).toInt()}%; background:#2d6a4f"></div></div><span>$excellentCount</span></div>');
-    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#52796f">Good (75-89)</span><div class="bar-track"><div class="bar-fill" style="width:${(goodCount/totalDevs*100).toInt()}%; background:#52796f"></div></div><span>$goodCount</span></div>');
-    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#c88a2e">Fair (60-74)</span><div class="bar-track"><div class="bar-fill" style="width:${(fairCount/totalDevs*100).toInt()}%; background:#c88a2e"></div></div><span>$fairCount</span></div>');
-    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#d97706">Poor (40-59)</span><div class="bar-track"><div class="bar-fill" style="width:${(poorCount/totalDevs*100).toInt()}%; background:#d97706"></div></div><span>$poorCount</span></div>');
-    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#c53030">Critical (&lt;40)</span><div class="bar-track"><div class="bar-fill" style="width:${(criticalCount/totalDevs*100).toInt()}%; background:#c53030"></div></div><span>$criticalCount</span></div>');
+    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#2d6a4f">Excellent (90-100)</span><div class="bar-track"><div class="bar-fill" style="width:${(excellentCount / totalDevs * 100).toInt()}%; background:#2d6a4f"></div></div><span>$excellentCount</span></div>');
+    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#52796f">Good (75-89)</span><div class="bar-track"><div class="bar-fill" style="width:${(goodCount / totalDevs * 100).toInt()}%; background:#52796f"></div></div><span>$goodCount</span></div>');
+    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#c88a2e">Fair (60-74)</span><div class="bar-track"><div class="bar-fill" style="width:${(fairCount / totalDevs * 100).toInt()}%; background:#c88a2e"></div></div><span>$fairCount</span></div>');
+    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#d97706">Poor (40-59)</span><div class="bar-track"><div class="bar-fill" style="width:${(poorCount / totalDevs * 100).toInt()}%; background:#d97706"></div></div><span>$poorCount</span></div>');
+    buffer.writeln('<div class="bar-row"><span class="bar-label" style="color:#c53030">Critical (&lt;40)</span><div class="bar-track"><div class="bar-fill" style="width:${(criticalCount / totalDevs * 100).toInt()}%; background:#c53030"></div></div><span>$criticalCount</span></div>');
 
-    // Device Discovery & Scan Results
-    buffer.writeln('<h2>Device Discovery & Scan Results</h2>');
+    buffer.writeln('<h2>📱 Device Discovery & Scan Results</h2>');
     buffer.writeln('<table>');
-    buffer.writeln('<tr><th>#</th><th>IP Address</th><th>MAC Address</th><th>Manufacturer</th><th>Score</th><th>Risk Level</th></tr>');
+    buffer.writeln('<tr><th>#</th><th>IP Address</th><th>MAC Address</th><th>Device / Vendor</th><th>Score</th><th>Risk Level</th></tr>');
     int devIdx = 1;
     for (final dev in devices) {
-      final s = (100 - dev.riskScoreDeduction).clamp(0, 100);
+      final s = dev.securityScore;
       final tier = SecurityTierExtension.fromScore(s);
       final badgeClass = 'badge-${tier.name.toLowerCase()}';
-      buffer.writeln('<tr><td>$devIdx</td><td><code>${dev.ip}</code></td><td>${dev.macAddress ?? "Unknown"}</td><td>${dev.vendor}</td><td>$s/100</td><td><span class="badge $badgeClass">${tier.displayName}</span></td></tr>');
+      buffer.writeln(
+          '<tr><td>$devIdx</td><td><code>${_esc(dev.ip)}</code></td><td>${_esc(dev.macAddress ?? "Unknown")}</td><td>${_esc(dev.displayName)} <small style="color:#6d4c41">(${_esc(dev.vendor)})</small></td><td>$s/100</td><td><span class="badge $badgeClass">${tier.displayName}</span></td></tr>');
       devIdx++;
     }
     buffer.writeln('</table>');
 
-    // Detailed Device Assessments
-    buffer.writeln('<h2>Detailed Device Assessments</h2>');
+    buffer.writeln('<h2>🔍 Detailed Device Assessments</h2>');
     for (int i = 0; i < devices.length; i++) {
       final dev = devices[i];
-      final s = (100 - dev.riskScoreDeduction).clamp(0, 100);
+      final s = dev.securityScore;
       final tier = SecurityTierExtension.fromScore(s);
       final badgeClass = 'badge-${tier.name.toLowerCase()}';
 
       buffer.writeln('<div class="device-card">');
-      buffer.writeln('<div class="device-title">Device ${i+1}: ${dev.ip} (${dev.displayName})</div>');
-      buffer.writeln('<p style="margin:4px 0 10px 0; font-size:12px; color:#64748b;">MAC: ${dev.macAddress ?? "N/A"} | Manufacturer: ${dev.vendor} | Score: <strong>$s/100</strong> <span class="badge $badgeClass" style="margin-left:6px">${tier.displayName}</span></p>');
+      buffer.writeln('<div class="device-title">Device ${i + 1}: ${_esc(dev.displayName)} (${_esc(dev.ip)})</div>');
+      buffer.writeln(
+          '<p style="margin:4px 0 10px 0; font-size:12px; color:#64748b;">MAC: ${_esc(dev.macAddress ?? "N/A")} | Vendor: ${_esc(dev.vendor)} | RTT: ${dev.responseTimeMs}ms | Score: <strong>$s/100</strong> <span class="badge $badgeClass" style="margin-left:6px">${tier.displayName}</span></p>');
 
       if (dev.openPorts.isNotEmpty) {
         buffer.writeln('<table>');
-        buffer.writeln('<tr><th>Port</th><th>Service</th><th>Risk Level</th><th>Description</th></tr>');
+        buffer.writeln('<tr><th>Port</th><th>Service &amp; Banner</th><th>Risk / CVSS</th><th>Technical Classification</th></tr>');
         for (final p in dev.openPorts) {
           final vuln = VulnerabilityDatabase.getVulnerabilityForPort(p.port);
           final riskName = vuln != null ? vuln.riskLevel.displayName : 'INFO';
           final rBadge = vuln != null ? 'badge-${vuln.riskLevel.name.toLowerCase()}' : 'badge-low';
-          buffer.writeln('<tr><td><strong>${p.port}</strong></td><td>${p.serviceName}</td><td><span class="badge $rBadge">$riskName</span></td><td>${p.description}</td></tr>');
+          final cvssText = vuln != null && vuln.cvssScore > 0 ? ' (CVSS ${vuln.cvssScore})' : '';
+          final bannerHtml = (p.banner != null && p.banner!.isNotEmpty)
+              ? '<br><code style="font-size:11px;color:#6d4c41">${_esc(p.banner!)}</code>'
+              : '';
+          final techRef = vuln != null
+              ? '<span class="meta-pill">${_esc(vuln.cweId.split(":").first)}</span><span class="meta-pill">${_esc(vuln.owaspIotCategory.split(":").first)}</span><br>${_esc(p.description)}'
+              : _esc(p.description);
+          buffer.writeln(
+              '<tr><td><strong>${p.port}</strong></td><td>${_esc(p.serviceName)}$bannerHtml</td><td><span class="badge $rBadge">$riskName$cvssText</span></td><td>$techRef</td></tr>');
         }
         buffer.writeln('</table>');
       }
@@ -243,7 +336,7 @@ class ReportExportService {
         buffer.writeln('<ul class="rec-list">');
         for (final vuln in dev.vulnerabilities) {
           for (final step in vuln.howToFixSteps) {
-            buffer.writeln('<li><strong>${step.action}:</strong> ${step.details}</li>');
+            buffer.writeln('<li><strong>${_esc(step.action)}:</strong> ${_esc(step.details)}</li>');
           }
         }
         buffer.writeln('</ul>');
@@ -254,11 +347,19 @@ class ReportExportService {
       buffer.writeln('</div>');
     }
 
-    buffer.writeln('</div>'); // content
-    buffer.writeln('</div>'); // container
+    buffer.writeln('</div>');
+    buffer.writeln('</div>');
     buffer.writeln('</body>');
     buffer.writeln('</html>');
 
     return buffer.toString();
+  }
+
+  static String _esc(String input) {
+    return input
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;');
   }
 }

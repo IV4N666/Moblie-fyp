@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../models/device_model.dart';
 import '../../services/anomaly_detection_service.dart';
+import '../../services/app_settings_service.dart';
 
 class AnomalyDetectionScreen extends StatelessWidget {
   final List<DiscoveredDevice> devices;
@@ -10,25 +11,27 @@ class AnomalyDetectionScreen extends StatelessWidget {
     required this.devices,
   });
 
-  static const primaryWarm = Color(0xFF6D4C41); // Warm Mocha
-  static const deepMocha = Color(0xFF4E342E);   // Deep Espresso
-  static const softBrown = Color(0xFF8D6E63);   // Soft Caramel Brown
-  static const warmCream = Color(0xFFF5EFEB);   // Soft Warm Cream
+  static const primaryWarm = Color(0xFF6D4C41);
+  static const deepMocha = Color(0xFF4E342E);
+  static const softBrown = Color(0xFF8D6E63);
+  static const warmCream = Color(0xFFF5EFEB);
 
   @override
   Widget build(BuildContext context) {
+    final settings = AppSettingsService();
+    final isZh = settings.isChinese;
+    final isExpert = settings.isExpertMode;
     final profiles = AnomalyDetectionService.analyzeNetwork(devices);
     final anomalousCount = profiles.where((p) => p.isAnomalous).length;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('AI Behavioral Anomaly Detector'),
+        title: Text(isZh ? 'AI 设备异常行为检测' : 'AI Behavioral Anomaly Detector'),
         centerTitle: true,
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // Warm Mocha Banner
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
@@ -65,16 +68,20 @@ class AnomalyDetectionScreen extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            'Unsupervised Baseline Profiling',
-                            style: TextStyle(
+                          Text(
+                            isZh
+                                ? '无监督设备行为基线分析'
+                                : 'Unsupervised Baseline Profiling',
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
                           Text(
-                            'FYP Section 5.2.2 Machine Learning Requirement',
+                            isZh
+                                ? '识别“伪装设备”与不合常理的后门服务'
+                                : 'Detects uncharacteristic ports & compromised IoT behavior',
                             style: TextStyle(
                               color: Colors.white.withOpacity(0.85),
                               fontSize: 11.5,
@@ -87,7 +94,9 @@ class AnomalyDetectionScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  'Monitors device behavioral baselines and flags unusual service exposures (e.g., smart plugs attempting Telnet access or security cameras running remote command daemons).',
+                  isZh
+                      ? '自动对比每类家电的正常行为特征（例如：智能插座或摄像头不应该开启黑客常用的远程命令行或大型数据库），帮你揪出可能中毒或留有后门的设备。'
+                      : 'Compares each device against expected smart-home behavioral baselines (for example, flagging a camera or smart plug that exposes root shell daemons or database engines).',
                   style: TextStyle(
                     color: Colors.white.withOpacity(0.92),
                     fontSize: 12.5,
@@ -99,10 +108,10 @@ class AnomalyDetectionScreen extends StatelessWidget {
           ),
           const SizedBox(height: 16),
 
-          // Overview Status Card
           Card(
             elevation: 0.8,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Row(
@@ -129,8 +138,12 @@ class AnomalyDetectionScreen extends StatelessWidget {
                       children: [
                         Text(
                           anomalousCount > 0
-                              ? '$anomalousCount Device(s) Deviate From Baseline'
-                              : 'All Devices Match Normal Baselines',
+                              ? (isZh
+                                  ? '发现 $anomalousCount 台设备偏离正常行为基线'
+                                  : '$anomalousCount Device(s) Deviate From Baseline')
+                              : (isZh
+                                  ? '所有设备均符合正常家庭行为特征'
+                                  : 'All Devices Match Normal Baselines'),
                           style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
@@ -139,9 +152,14 @@ class AnomalyDetectionScreen extends StatelessWidget {
                         ),
                         Text(
                           anomalousCount > 0
-                              ? 'Unusual service ports detected that do not match standard device category roles.'
-                              : 'No irregular communication channels or uncharacteristic open services detected.',
-                          style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                              ? (isZh
+                                  ? '检测到与该类家电日常用途不符的可疑后台端口。'
+                                  : 'Unusual service ports detected that deviate from standard device roles.')
+                              : (isZh
+                                  ? '未检测到反常后台服务或木马后门特征。'
+                                  : 'No irregular communication channels or uncharacteristic open services detected.'),
+                          style: TextStyle(
+                              fontSize: 11.5, color: Colors.grey.shade600),
                         ),
                       ],
                     ),
@@ -152,10 +170,9 @@ class AnomalyDetectionScreen extends StatelessWidget {
           ),
           const SizedBox(height: 16),
 
-          // Profiles List Header
-          const Text(
-            'Device Baseline Analysis',
-            style: TextStyle(
+          Text(
+            isZh ? '各设备行为偏离度分析' : 'Device Baseline Analysis',
+            style: const TextStyle(
               fontSize: 15.5,
               fontWeight: FontWeight.bold,
               color: deepMocha,
@@ -169,20 +186,21 @@ class AnomalyDetectionScreen extends StatelessWidget {
             Color statusBg;
 
             if (profile.anomalyScore >= 0.70) {
-              statusColor = const Color(0xFFC53030); // Soft Red
+              statusColor = const Color(0xFFC53030);
               statusBg = const Color(0xFFFDF2F2);
             } else if (profile.anomalyScore >= 0.40) {
-              statusColor = const Color(0xFFD97706); // Warm Amber
+              statusColor = const Color(0xFFD97706);
               statusBg = const Color(0xFFFFFBEB);
             } else {
-              statusColor = const Color(0xFF2D6A4F); // Soft Green
+              statusColor = const Color(0xFF2D6A4F);
               statusBg = const Color(0xFFEAF5EE);
             }
 
             return Card(
               elevation: 0.6,
               margin: const EdgeInsets.symmetric(vertical: 5),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18)),
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -203,7 +221,7 @@ class AnomalyDetectionScreen extends StatelessWidget {
                                 ),
                               ),
                               Text(
-                                '${profile.device.ip} • ${profile.device.categoryDisplayName}',
+                                '${profile.device.ip} • ${profile.device.categoryLocalizedName(isZh)}',
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: Colors.grey.shade600,
@@ -218,10 +236,13 @@ class AnomalyDetectionScreen extends StatelessWidget {
                           decoration: BoxDecoration(
                             color: statusBg,
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: statusColor.withOpacity(0.3)),
+                            border:
+                                Border.all(color: statusColor.withOpacity(0.3)),
                           ),
                           child: Text(
-                            '$devScorePct% Anomaly Score',
+                            isZh
+                                ? '异常度 $devScorePct%'
+                                : '$devScorePct% Anomaly',
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
@@ -231,9 +252,19 @@ class AnomalyDetectionScreen extends StatelessWidget {
                         ),
                       ],
                     ),
+                    if (isExpert) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        '${profile.severityLabel} • ${profile.featureVectorSummary}',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontFamily: 'monospace',
+                          color: primaryWarm,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
 
-                    // Progress Track
                     ClipRRect(
                       borderRadius: BorderRadius.circular(6),
                       child: LinearProgressIndicator(
@@ -245,7 +276,6 @@ class AnomalyDetectionScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 10),
 
-                    // Findings / Anomaly Details
                     if (profile.findings.isNotEmpty) ...[
                       ...profile.findings.map((f) => Padding(
                             padding: const EdgeInsets.symmetric(vertical: 3),
@@ -265,16 +295,20 @@ class AnomalyDetectionScreen extends StatelessWidget {
                                     text: TextSpan(
                                       style: TextStyle(
                                         fontSize: 12,
+                                        height: 1.4,
                                         color: profile.isAnomalous
                                             ? const Color(0xFF5D4037)
                                             : Colors.grey.shade700,
                                       ),
                                       children: [
                                         TextSpan(
-                                          text: '${f.title}: ',
-                                          style: const TextStyle(fontWeight: FontWeight.bold),
+                                          text:
+                                              '${f.localizedTitle(isZh)}${isExpert ? " [conf ${(f.anomalyConfidence * 100).toInt()}%]" : ""}: ',
+                                          style: const TextStyle(
+                                              fontWeight: FontWeight.bold),
                                         ),
-                                        TextSpan(text: f.description),
+                                        TextSpan(
+                                            text: f.localizedDescription(isZh)),
                                       ],
                                     ),
                                   ),
@@ -286,10 +320,12 @@ class AnomalyDetectionScreen extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(top: 2.0),
                         child: Text(
-                          '✅ Behavior aligns with expected baseline profile.',
-                          style: TextStyle(
+                          isZh
+                              ? '✅ 设备通信特征完全符合该类家庭设备的正常基线。'
+                              : '✅ Behavior aligns with expected baseline profile.',
+                          style: const TextStyle(
                             fontSize: 12,
-                            color: const Color(0xFF2D6A4F),
+                            color: Color(0xFF2D6A4F),
                             fontWeight: FontWeight.w500,
                           ),
                         ),

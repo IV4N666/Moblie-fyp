@@ -32,6 +32,7 @@ jobs:
         run: |
           cp pubspec.yaml /tmp/pubspec.yaml
           cp -r lib /tmp/lib_backup
+          cp -r assets /tmp/assets_backup
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
 
       - name: Scaffold Android platform files
@@ -42,10 +43,15 @@ jobs:
           cp /tmp/pubspec.yaml pubspec.yaml
           rm -rf lib
           cp -r /tmp/lib_backup lib
+          rm -rf assets
+          cp -r /tmp/assets_backup assets
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
 
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Generate Custom App Launcher Icons
+        run: dart run flutter_launcher_icons
 
       - name: Build Android Release APK
         run: flutter build apk --release --no-tree-shake-icons

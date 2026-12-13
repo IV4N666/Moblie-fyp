@@ -6,16 +6,14 @@ import '../../services/network_info_service.dart';
 import '../../services/scanner_service.dart';
 import '../../services/security_scoring_service.dart';
 import '../../services/history_service.dart';
+import '../../services/app_settings_service.dart';
 import '../widgets/score_gauge.dart';
 import '../widgets/report_modal.dart';
 import 'device_detail_screen.dart';
 import 'security_tips_screen.dart';
 import 'anomaly_detection_screen.dart';
-import '../../services/app_settings_service.dart';
 import 'expert_dashboard_view.dart';
 import 'hidden_camera_screen.dart';
-import 'custom_port_scan_screen.dart';
-import 'ping_diagnostic_screen.dart';
 
 enum DeviceFilter { all, risky, clean, gateway, cameras, iot }
 
@@ -87,26 +85,58 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  void _handleDeviceUpdated(DiscoveredDevice updated) {
+    final idx = _devices.indexWhere((d) => d.ip == updated.ip);
+    if (idx == -1) return;
+
+    final nextDevices = List<DiscoveredDevice>.from(_devices);
+    nextDevices[idx] = updated;
+
+    final ctx = _networkContext;
+    final audit = SecurityScoringService.evaluateNetworkHealth(
+      subnet: ctx?.subnetPrefix ?? '192.168.1',
+      localIp: ctx?.localIp ?? '192.168.1.105',
+      gatewayIp: ctx?.gatewayIp ?? '192.168.1.1',
+      wifiSsid: _isDemoMode
+          ? 'Demo-SmartHome-WiFi'
+          : (ctx?.wifiSsid ?? 'Home Wi-Fi'),
+      devices: nextDevices,
+    );
+
+    if (mounted) {
+      setState(() {
+        _devices = nextDevices;
+        _score = audit.overallScore;
+        _lastAuditResult = audit;
+      });
+    }
+  }
+
   Future<void> _startNetworkScan() async {
     if (_isScanning) return;
+    final isZh = _settingsService.isChinese;
 
     if (_isDemoMode) {
       setState(() {
         _isScanning = true;
         _scanProgress = 0.25;
-        _scanStatusText = 'Presentation Mode: Simulating home network scan...';
+        _scanStatusText = isZh
+            ? '演示模式：正在模拟扫描家庭智能网络...'
+            : 'Presentation Mode: Simulating home network scan...';
         _devices = [];
       });
 
-      await Future.delayed(const Duration(milliseconds: 600));
+      await Future.delayed(const Duration(milliseconds: 550));
       if (!mounted) return;
 
       setState(() {
-        _scanProgress = 0.70;
-        _scanStatusText = 'Auditing smart camera, gateway router, and media players...';
+        _scanProgress = 0.72;
+        _scanStatusText = isZh
+            ? '正在检测路由器、智能摄像头与家庭设备安全隐患...'
+            : 'Auditing smart camera, gateway router, and home appliances...';
       });
 
-      await Future.delayed(const Duration(milliseconds: 600));
+      await Future.delayed(const Duration(milliseconds: 550));
       if (!mounted) return;
 
       final demoDevices = ScannerService.getDemoDevices(
@@ -133,7 +163,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _lastAuditResult = audit;
         _isScanning = false;
         _hasCompletedScan = true;
-        _scanStatusText = 'Audit complete. Found ${demoDevices.length} connected devices.';
+        _scanStatusText = isZh
+            ? '体检完成：共发现 ${demoDevices.length} 台联网设备。'
+            : 'Audit complete. Found ${demoDevices.length} connected devices.';
       });
       return;
     }
@@ -143,7 +175,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _networkContext = ctx;
       _isScanning = true;
       _scanProgress = 0.0;
-      _scanStatusText = 'Scanning devices on ${ctx.wifiSsid}...';
+      _scanStatusText = isZh
+          ? '正在扫描 ${ctx.wifiSsid} 上的家庭设备...'
+          : 'Scanning devices on ${ctx.wifiSsid}...';
       _devices = [];
       _score = 100;
     });
@@ -157,8 +191,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           setState(() {
             _scanProgress = progress.ratio;
             _scanStatusText = progress.isCancelled
-                ? 'Scan paused. Displaying discovered devices...'
-                : 'Inspecting ${progress.currentScanningIp} (${(progress.ratio * 100).toInt()}%) • ${progress.devicesFound} devices';
+                ? (isZh
+                    ? '已暂停扫描，正在显示已发现的设备...'
+                    : 'Scan paused. Displaying discovered devices...')
+                : (isZh
+                    ? '正在检查 ${progress.currentScanningIp} (${(progress.ratio * 100).toInt()}%) • 已发现 ${progress.devicesFound} 台'
+                    : 'Inspecting ${progress.currentScanningIp} (${(progress.ratio * 100).toInt()}%) • ${progress.devicesFound} devices');
           });
         }
       },
@@ -186,7 +224,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _lastAuditResult = audit;
         _isScanning = false;
         _hasCompletedScan = true;
-        _scanStatusText = 'Scan completed. Found ${results.length} active devices.';
+        _scanStatusText = isZh
+            ? '扫描完成：共发现 ${results.length} 台在线设备。'
+            : 'Scan completed. Found ${results.length} active devices.';
       });
     }
   }
@@ -202,11 +242,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
         subnet: ctx?.subnetPrefix ?? '192.168.1',
         localIp: ctx?.localIp ?? '192.168.1.105',
         gatewayIp: ctx?.gatewayIp ?? '192.168.1.1',
-        wifiSsid: _isDemoMode ? 'Demo-SmartHome-WiFi' : (ctx?.wifiSsid ?? 'Home Wi-Fi'),
+        wifiSsid: _isDemoMode
+            ? 'Demo-SmartHome-WiFi'
+            : (ctx?.wifiSsid ?? 'Home Wi-Fi'),
         devices: _devices,
       );
     }
     ReportModal.show(context, _lastAuditResult!);
+  }
+
+  /// Finds the single highest-priority device for non-technical family users to fix first
+  DiscoveredDevice? get _topPriorityRiskyDevice {
+    final risky = _devices.where((d) => d.hasIssues).toList();
+    if (risky.isEmpty) return null;
+    risky.sort((a, b) {
+      final aMax = a.vulnerabilities
+          .map((v) => v.riskLevel.priority)
+          .fold<int>(0, (m, v) => v > m ? v : m);
+      final bMax = b.vulnerabilities
+          .map((v) => v.riskLevel.priority)
+          .fold<int>(0, (m, v) => v > m ? v : m);
+      if (bMax != aMax) return bMax.compareTo(aMax);
+      return b.riskScoreDeduction.compareTo(a.riskScoreDeduction);
+    });
+    return risky.first;
   }
 
   List<DiscoveredDevice> get _filteredDevices {
@@ -257,17 +316,62 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  void _openDeviceDetail(DiscoveredDevice device) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => DeviceDetailScreen(
+          device: device,
+          gatewayIp: _networkContext?.gatewayIp,
+          isDemoMode: _isDemoMode,
+          onDeviceUpdated: _handleDeviceUpdated,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isZh = _settingsService.isChinese;
+    final isExpert = _settingsService.isExpertMode;
     final riskyDevicesCount = _devices.where((d) => d.hasIssues).length;
     final displayDevices = _filteredDevices;
     final previousScore = _historyService.previousAudit?.score;
+    final topPriority = _topPriorityRiskyDevice;
+    final tier = SecurityTierExtension.fromScore(_score);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Wi-Fi Security Guardian'),
+        titleSpacing: 4,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFD7CCC8), width: 0.8),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7.2),
+                child: Image.asset(
+                  'assets/icons/app_icon.png',
+                  width: 26,
+                  height: 26,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                isZh ? '家庭 Wi-Fi 安全卫士' : 'Wi-Fi Guardian',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
         centerTitle: false,
-        leadingWidth: 96,
+        leadingWidth: 92,
         leading: Padding(
           padding: const EdgeInsets.only(left: 10.0),
           child: Center(
@@ -277,8 +381,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text(_settingsService.isExpertMode
-                        ? '💻 Switched to Expert Technical Mode'
-                        : '📱 Switched to Normal Consumer Mode'),
+                        ? (isZh
+                            ? '💻 已切换至专业技术诊断模式 (Expert)'
+                            : '💻 Switched to Expert Technical Mode')
+                        : (isZh
+                            ? '🏡 已切换至家庭简易守护模式 (Family)'
+                            : '🏡 Switched to Family Simple Mode')),
                     duration: const Duration(seconds: 1),
                     backgroundColor: primaryWarm,
                   ),
@@ -288,27 +396,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: _settingsService.isExpertMode ? deepMocha : const Color(0xFFEFEBE9),
+                  color: isExpert ? deepMocha : const Color(0xFFEFEBE9),
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                    color: _settingsService.isExpertMode ? deepMocha : const Color(0xFFD7CCC8),
+                    color: isExpert ? deepMocha : const Color(0xFFD7CCC8),
                   ),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      _settingsService.isExpertMode ? Icons.computer_rounded : Icons.phone_android_rounded,
+                      isExpert
+                          ? Icons.terminal_rounded
+                          : Icons.home_rounded,
                       size: 13,
-                      color: _settingsService.isExpertMode ? Colors.white : primaryWarm,
+                      color: isExpert ? Colors.white : primaryWarm,
                     ),
                     const SizedBox(width: 3),
                     Text(
-                      _settingsService.isExpertMode ? 'Expert' : 'Normal',
+                      isExpert
+                          ? (isZh ? '专业' : 'Expert')
+                          : (isZh ? '家庭' : 'Family'),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
-                        color: _settingsService.isExpertMode ? Colors.white : primaryWarm,
+                        color: isExpert ? Colors.white : primaryWarm,
                       ),
                     ),
                   ],
@@ -318,13 +430,40 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
         actions: [
+          // EN / 中文 Quick Toggle for Families
+          Center(
+            child: InkWell(
+              onTap: _settingsService.toggleLanguage,
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFEBE9),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFD7CCC8)),
+                ),
+                child: Text(
+                  isZh ? 'EN' : '中文',
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.bold,
+                    color: primaryWarm,
+                  ),
+                ),
+              ),
+            ),
+          ),
           // Presentation Demo Mode toggle
           IconButton(
+            visualDensity: VisualDensity.compact,
             icon: Icon(
               _isDemoMode ? Icons.school : Icons.school_outlined,
               color: _isDemoMode ? const Color(0xFFC88A2E) : softBrown,
+              size: 21,
             ),
-            tooltip: _isDemoMode ? 'Presentation Mode Active' : 'Presentation Demo Mode',
+            tooltip: _isDemoMode
+                ? (isZh ? '演示模式已开启' : 'Presentation Mode Active')
+                : (isZh ? '开启演示测试网络' : 'Presentation Demo Mode'),
             onPressed: () {
               setState(() {
                 _isDemoMode = !_isDemoMode;
@@ -332,560 +471,713 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(_isDemoMode
-                      ? 'Presentation Demo Mode active (8 testbed devices).'
-                      : 'Live Wi-Fi scanning mode restored.'),
+                      ? (isZh
+                          ? '已开启演示网络模式（模拟 8 台典型家庭设备）'
+                          : 'Presentation Demo Mode active (8 testbed devices).')
+                      : (isZh
+                          ? '已恢复真实 Wi-Fi 局域网扫描模式'
+                          : 'Live Wi-Fi scanning mode restored.')),
                   duration: const Duration(seconds: 2),
                   backgroundColor: primaryWarm,
                 ),
               );
             },
           ),
-          if (_hasCompletedScan) ...[
+          if (_hasCompletedScan)
             IconButton(
-              icon: const Icon(Icons.psychology_outlined),
-              tooltip: 'AI Behavioral Anomaly Detector',
-              color: softBrown,
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) =>
-                        AnomalyDetectionScreen(devices: _devices),
-                  ),
-                );
-              },
-            ),
-            IconButton(
-              icon: const Icon(Icons.description_outlined),
-              tooltip: 'Export Audit Report',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.description_outlined, size: 21),
+              tooltip: isZh ? '导出体检报告' : 'Export Audit Report',
               color: softBrown,
               onPressed: _exportAuditReport,
             ),
-          ],
           IconButton(
-            icon: const Icon(Icons.lightbulb_outline),
-            tooltip: 'Security Tips',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.lightbulb_outline, size: 21),
+            tooltip: isZh ? '家庭防黑小贴士' : 'Home Security Tips',
             color: softBrown,
             onPressed: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (context) => const SecurityTipsScreen()),
+                MaterialPageRoute(
+                    builder: (context) => const SecurityTipsScreen()),
               );
             },
           ),
         ],
       ),
-      body: _settingsService.isExpertMode
+      body: isExpert
           ? ExpertDashboardView(
               networkContext: _networkContext,
               devices: _devices,
               overallScore: _score,
-              tier: SecurityTierExtension.fromScore(_score),
+              tier: tier,
+              isScanning: _isScanning,
+              scanProgress: _scanProgress,
+              scanStatusText: _scanStatusText,
+              isDemoMode: _isDemoMode,
               onReScan: _startNetworkScan,
+              onStopScan: _cancelCurrentScan,
+              onDeviceUpdated: _handleDeviceUpdated,
             )
           : RefreshIndicator(
               color: primaryWarm,
               onRefresh: _startNetworkScan,
-        child: ListView(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          children: [
-            // Presentation Banner
-            if (_isDemoMode)
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFEF8EC), // Soft warm honey cream
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: const Color(0xFFF6E0B5)),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.stars_rounded, color: Color(0xFFC88A2E), size: 22),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Demo Mode: Simulating Phase 1 test network (8 devices with realistic IoT vulnerabilities).',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF5D4037),
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-            // Soft Wi-Fi Status Bar
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: warmCream,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: const Color(0xFFEAE2DC)),
-              ),
-              child: Row(
+              child: ListView(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(Icons.wifi_rounded, color: primaryWarm, size: 22),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              _isDemoMode
-                                  ? 'Demo-SmartHome-WiFi'
-                                  : (_networkContext?.wifiSsid ?? 'Checking Wi-Fi...'),
+                  // Presentation Banner
+                  if (_isDemoMode)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF8EC),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFFF6E0B5)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.stars_rounded,
+                              color: Color(0xFFC88A2E), size: 22),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              isZh
+                                  ? '演示体验模式：模拟真实家庭智能网络（8 台设备），勾选修复步骤后点“重新检测”可实时提分！'
+                                  : 'Demo Mode: Simulating 8 smart-home devices. Check off fix steps on any risky device and tap Re-Check to boost your score!',
                               style: const TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.bold,
-                                color: deepMocha,
+                                fontSize: 12,
+                                color: Color(0xFF5D4037),
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
-                            if (!_isDemoMode &&
-                                _networkContext?.wifiSsid == 'Home Wi-Fi') ...[
-                              const SizedBox(width: 6),
-                              InkWell(
-                                onTap: _requestLocationPermission,
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  // Soft Wi-Fi Status Bar
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: warmCream,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: const Color(0xFFEAE2DC)),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(Icons.wifi_rounded,
+                              color: primaryWarm, size: 22),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      _isDemoMode
+                                          ? 'Demo-SmartHome-WiFi'
+                                          : (_networkContext?.wifiSsid ??
+                                              (isZh
+                                                  ? '正在读取当前 Wi-Fi...'
+                                                  : 'Checking Wi-Fi...')),
+                                      style: const TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.bold,
+                                        color: deepMocha,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (!_isDemoMode &&
+                                      _networkContext?.wifiSsid ==
+                                          'Home Wi-Fi') ...[
+                                    const SizedBox(width: 6),
+                                    InkWell(
+                                      onTap: _requestLocationPermission,
+                                      child: const Icon(
+                                        Icons.info_outline,
+                                        size: 15,
+                                        color: softBrown,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                isZh
+                                    ? '本机 IP: ${_networkContext?.localIp ?? '...'} • 网段 ${_networkContext?.subnetPrefix ?? '...'}.0/24'
+                                    : 'Your Device: ${_networkContext?.localIp ?? '...'} • Subnet ${_networkContext?.subnetPrefix ?? '...'}.0/24',
+                                style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: Colors.grey.shade700),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Score Gauge Card
+                  Card(
+                    elevation: 0.8,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(24)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 22),
+                      child: Column(
+                        children: [
+                          ScoreGauge(score: _score),
+                          const SizedBox(height: 12),
+                          Text(
+                            !_hasCompletedScan
+                                ? (isZh
+                                    ? '点击下方按钮，一键为家里所有联网设备做安全体检'
+                                    : 'Tap below for a 1-tap security checkup of your home Wi-Fi')
+                                : tier.localizedDescription(isZh),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: Color(0xFF5D4037),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (previousScore != null && _hasCompletedScan) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: _score >= previousScore
+                                    ? const Color(0xFFEAF5EE)
+                                    : const Color(0xFFFDF2F2),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Text(
+                                _score >= previousScore
+                                    ? (isZh
+                                        ? '🌱 比上次体检提升了 +${_score - previousScore} 分'
+                                        : '🌱 Score improved +${_score - previousScore} pts since last check')
+                                    : (isZh
+                                        ? '⚠️ 比上次体检下降了 -${previousScore - _score} 分'
+                                        : '⚠️ Score dropped -${previousScore - _score} pts since last check'),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: _score >= previousScore
+                                      ? const Color(0xFF2D6A4F)
+                                      : const Color(0xFFC53030),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Scan Action & Stop Buttons
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: _isScanning ? null : _startNetworkScan,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: primaryWarm,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16)),
+                            elevation: 1,
+                          ),
+                          icon: _isScanning
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                        Colors.white),
+                                  ),
+                                )
+                              : const Icon(Icons.radar_rounded, size: 20),
+                          label: Text(
+                            _isScanning
+                                ? (isZh ? '正在体检家庭网络...' : 'Scanning Home Wi-Fi...')
+                                : (_isDemoMode
+                                    ? (isZh ? '一键运行家庭演示体检' : 'Run Demo Home Checkup')
+                                    : (isZh ? '一键扫描家里联网设备' : 'Scan Home Wi-Fi Devices')),
+                            style: const TextStyle(
+                                fontSize: 15, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                      if (_isScanning) ...[
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: _cancelCurrentScan,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFC53030),
+                            side: const BorderSide(color: Color(0xFFEF9A9A)),
+                            padding: const EdgeInsets.symmetric(
+                                vertical: 14, horizontal: 14),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16)),
+                          ),
+                          icon: const Icon(Icons.stop_rounded, size: 18),
+                          label: Text(isZh ? '停止' : 'Stop'),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (_isScanning) ...[
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: LinearProgressIndicator(
+                        value: _scanProgress,
+                        minHeight: 6,
+                        backgroundColor: const Color(0xFFEFEBE9),
+                        valueColor:
+                            const AlwaysStoppedAnimation<Color>(primaryWarm),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _scanStatusText,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                          fontSize: 11, color: Color(0xFF8D6E63)),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+
+                  // 🏡 FAMILY PRIORITY ACTION PLAN CARD (Plain-Language #1 Recommendation)
+                  if (_hasCompletedScan && topPriority != null) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF8F2),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                            color: const Color(0xFFF3D5B5), width: 1.2),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(7),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFEBEE),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
                                 child: const Icon(
-                                  Icons.info_outline,
-                                  size: 15,
-                                  color: softBrown,
+                                    Icons.priority_high_rounded,
+                                    color: Color(0xFFC53030),
+                                    size: 18),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  isZh
+                                      ? '优先处理建议：先保护这台设备'
+                                      : 'Top Priority Fix for Your Home',
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    color: deepMocha,
+                                  ),
                                 ),
                               ),
                             ],
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Your Device: ${_networkContext?.localIp ?? '...'} • Subnet ${_networkContext?.subnetPrefix ?? '...'}.0/24',
-                          style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // Score Gauge Card
-            Card(
-              elevation: 0.8,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-                child: Column(
-                  children: [
-                    ScoreGauge(score: _score),
-                    const SizedBox(height: 12),
-                    Text(
-                      !_hasCompletedScan
-                          ? 'Tap below to evaluate your home network security'
-                          : (_score >= 75
-                              ? 'Your home network is in good standing!'
-                              : 'Identified configuration risks to review.'),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: Color(0xFF5D4037),
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    if (previousScore != null && _hasCompletedScan) ...[
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: _score >= previousScore
-                              ? const Color(0xFFEAF5EE)
-                              : const Color(0xFFFDF2F2),
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Text(
-                          _score >= previousScore
-                              ? '🌱 Score improved +${_score - previousScore} pts since last check'
-                              : '⚠️ Score dropped -${previousScore - _score} pts since last check',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: _score >= previousScore
-                                ? const Color(0xFF2D6A4F)
-                                : const Color(0xFFC53030),
                           ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // Scan Action & Stop Buttons
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: _isScanning ? null : _startNetworkScan,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: primaryWarm,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16)),
-                      elevation: 1,
-                    ),
-                    icon: _isScanning
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                          const SizedBox(height: 8),
+                          Text(
+                            isZh
+                                ? '“${topPriority.displayName}” (${topPriority.ip}) 存在 ${topPriority.vulnerabilities.length} 项安全隐患（最高风险：${topPriority.vulnerabilities.first.localizedTitle(true)}）。我们已为你准备好几步就能搞定的图文步骤！'
+                                : '"${topPriority.displayName}" (${topPriority.ip}) has ${topPriority.vulnerabilities.length} issue(s), led by ${topPriority.vulnerabilities.first.title}. Follow our plain-English checklist to fix it in minutes!',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: Color(0xFF5D4037),
+                              height: 1.4,
                             ),
-                          )
-                        : const Icon(Icons.radar_rounded, size: 20),
-                    label: Text(
-                      _isScanning
-                          ? 'Scanning Network...'
-                          : (_isDemoMode ? 'Run Demo Audit' : 'Scan Connected Devices'),
-                      style: const TextStyle(
-                          fontSize: 15, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ),
-                if (_isScanning) ...[
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: _cancelCurrentScan,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFC53030),
-                      side: const BorderSide(color: Color(0xFFEF9A9A)),
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 14, horizontal: 14),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16)),
-                    ),
-                    icon: const Icon(Icons.stop_rounded, size: 18),
-                    label: const Text('Stop'),
-                  ),
-                ],
-              ],
-            ),
-            if (_isScanning) ...[
-              const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: LinearProgressIndicator(
-                  value: _scanProgress,
-                  minHeight: 6,
-                  backgroundColor: const Color(0xFFEFEBE9),
-                  valueColor: const AlwaysStoppedAnimation<Color>(primaryWarm),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                _scanStatusText,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF8D6E63)),
-              ),
-            ],
-            const SizedBox(height: 16),
-
-            // Quick Stats Row & Report Buttons
-            if (_hasCompletedScan) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildStatBadge(
-                      label: 'Connected Assets',
-                      value: '${_devices.length}',
-                      icon: Icons.devices_rounded,
-                      color: const Color(0xFF52796F), // Soft Sage
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _buildStatBadge(
-                      label: 'Action Items',
-                      value: '$riskyDevicesCount',
-                      icon: Icons.shield_outlined,
-                      color: riskyDevicesCount > 0
-                          ? const Color(0xFFD97706) // Warm Amber
-                          : const Color(0xFF2D6A4F), // Soft Green
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _exportAuditReport,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: primaryWarm,
-                        side: const BorderSide(color: Color(0xFFD7CCC8)),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                      ),
-                      icon: const Icon(Icons.description_outlined, size: 16),
-                      label: const Text('Audit Report', style: TextStyle(fontSize: 12)),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) =>
-                                AnomalyDetectionScreen(devices: _devices),
                           ),
-                        );
-                      },
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFF5D4037),
-                        side: const BorderSide(color: Color(0xFFD7CCC8)),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
-                        padding: const EdgeInsets.symmetric(vertical: 10),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: () => _openDeviceDetail(topPriority),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFC53030),
+                                backgroundColor: Colors.white,
+                                side: const BorderSide(
+                                    color: Color(0xFFEF9A9A)),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12)),
+                              ),
+                              icon: const Icon(Icons.build_circle_outlined,
+                                  size: 17),
+                              label: Text(
+                                isZh
+                                    ? '查看傻瓜式修复步骤 →'
+                                    : 'Open Easy Fix Steps →',
+                                style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      icon: const Icon(Icons.psychology_outlined, size: 16),
-                      label: const Text('AI Anomaly Check', style: TextStyle(fontSize: 12)),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-            ],
-
-            // Search Bar & Filter Chips
-            if (_devices.isNotEmpty) ...[
-              TextField(
-                controller: _searchController,
-                decoration: InputDecoration(
-                  hintText: 'Search device by name, IP, or brand...',
-                  hintStyle: const TextStyle(fontSize: 12.5, color: Color(0xFFA1887F)),
-                  prefixIcon: const Icon(Icons.search_rounded, size: 20, color: primaryWarm),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear_rounded, size: 18, color: softBrown),
-                          onPressed: () {
-                            setState(() {
-                              _searchController.clear();
-                              _searchQuery = '';
-                            });
-                          },
-                        )
-                      : null,
-                  filled: true,
-                  fillColor: warmCream,
-                  contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14, vertical: 10),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: BorderSide.none,
-                  ),
-                ),
-                onChanged: (val) {
-                  setState(() {
-                    _searchQuery = val.trim();
-                  });
-                },
-              ),
-              const SizedBox(height: 8),
-
-              // Filter Chips with warm pill style
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _buildFilterChip('All (${_devices.length})', DeviceFilter.all),
-                    const SizedBox(width: 6),
-                    _buildFilterChip('Risky ($riskyDevicesCount)', DeviceFilter.risky),
-                    const SizedBox(width: 6),
-                    _buildFilterChip('Clean (${_devices.length - riskyDevicesCount})', DeviceFilter.clean),
-                    const SizedBox(width: 6),
-                    _buildFilterChip('Routers', DeviceFilter.gateway),
-                    const SizedBox(width: 6),
-                    _buildFilterChip('Cameras', DeviceFilter.cameras),
-                    const SizedBox(width: 6),
-                    _buildFilterChip('Smart Home IoT', DeviceFilter.iot),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
-
-            // Discovered Devices Header
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Connected Assets (${displayDevices.length})',
-                  style: const TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.bold,
-                    color: deepMocha,
-                  ),
-                ),
-                if (_devices.isNotEmpty)
-                  const Text(
-                    'Tap for remediation guide',
-                    style: TextStyle(fontSize: 11.5, color: softBrown),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-
-            // Devices List
-            if (_devices.isEmpty && !_isScanning)
-              Container(
-                padding: const EdgeInsets.symmetric(vertical: 40),
-                alignment: Alignment.center,
-                child: Column(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: const BoxDecoration(
-                        color: warmCream,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.wifi_find_rounded,
-                          size: 40, color: softBrown),
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'No network scan results yet.\nTap "Scan Connected Devices" or "Run Demo Audit" to evaluate.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: softBrown, fontSize: 13),
                     ),
                   ],
-                ),
-              )
-            else if (displayDevices.isEmpty && _devices.isNotEmpty)
-              Container(
-                padding: const EdgeInsets.symmetric(vertical: 24),
-                alignment: Alignment.center,
-                child: const Text(
-                  'No devices match the current filter or search.',
-                  style: TextStyle(color: softBrown),
-                ),
-              )
-            else
-              ...displayDevices.map((device) {
-                return Card(
-                  elevation: 0.6,
-                  margin: const EdgeInsets.symmetric(vertical: 4),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16)),
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 4),
-                    leading: CircleAvatar(
-                      backgroundColor: device.hasIssues
-                          ? const Color(0xFFFFF3E0) // Soft Peach
-                          : const Color(0xFFEAF5EE), // Soft Green
-                      child: Icon(
-                        _getDeviceCategoryIcon(device.category),
-                        color: device.hasIssues
-                            ? const Color(0xFFD97706)
-                            : const Color(0xFF2D6A4F),
-                        size: 22,
-                      ),
-                    ),
-                    title: Row(
+
+                  // Quick Stats Row & Consumer Security Tools
+                  if (_hasCompletedScan) ...[
+                    Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            device.displayName,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14,
-                              color: deepMocha,
-                            ),
-                            overflow: TextOverflow.ellipsis,
+                          child: _buildStatBadge(
+                            label: isZh ? '家里联网设备' : 'Connected Devices',
+                            value: '${_devices.length}',
+                            icon: Icons.devices_rounded,
+                            color: const Color(0xFF52796F),
                           ),
                         ),
-                        if (device.isTrusted)
-                          Container(
-                            margin: const EdgeInsets.only(left: 6),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFEAE2DC),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: const Text(
-                              'TRUSTED',
-                              style: TextStyle(
-                                fontSize: 9,
-                                fontWeight: FontWeight.bold,
-                                color: primaryWarm,
-                              ),
-                            ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _buildStatBadge(
+                            label: isZh ? '待优化设备' : 'Needs Attention',
+                            value: '$riskyDevicesCount',
+                            icon: Icons.shield_outlined,
+                            color: riskyDevicesCount > 0
+                                ? const Color(0xFFD97706)
+                                : const Color(0xFF2D6A4F),
                           ),
+                        ),
                       ],
                     ),
-                    subtitle: Text(
-                      '${device.ip} • ${device.categoryDisplayName}',
-                      style: TextStyle(
-                          fontSize: 11.5, color: Colors.grey.shade700),
-                    ),
-                    trailing: device.hasIssues
-                        ? Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFDF2F2),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: const Color(0xFFEF9A9A)),
+                    const SizedBox(height: 12),
+
+                    // Family Quick Protection Tools (Camera Privacy + AI Check + Report)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => HiddenCameraScreen(
+                                    currentDevices: _devices,
+                                    isDemoMode: _isDemoMode,
+                                  ),
+                                ),
+                              );
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: primaryWarm,
+                              side: const BorderSide(color: Color(0xFFD7CCC8)),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 10),
                             ),
-                            child: Text(
-                              '${device.vulnerabilities.length} Action${device.vulnerabilities.length > 1 ? 's' : ''}',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.bold,
-                                color: Color(0xFFC53030),
-                              ),
+                            icon: const Icon(Icons.videocam_outlined, size: 16),
+                            label: Text(
+                              isZh ? '摄像头隐私排查' : 'Camera Privacy',
+                              style: const TextStyle(fontSize: 11.5),
                             ),
-                          )
-                        : const Icon(Icons.check_circle_outline,
-                            color: Color(0xFF2D6A4F), size: 20),
-                    onTap: () async {
-                      await Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => DeviceDetailScreen(
-                            device: device,
-                            gatewayIp: _networkContext?.gatewayIp,
                           ),
                         ),
-                      );
-                      if (mounted) setState(() {});
-                    },
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) =>
+                                      AnomalyDetectionScreen(devices: _devices),
+                                ),
+                              );
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFF5D4037),
+                              side: const BorderSide(color: Color(0xFFD7CCC8)),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                            icon: const Icon(Icons.psychology_outlined,
+                                size: 16),
+                            label: Text(
+                              isZh ? 'AI 异常行为检测' : 'AI Behavior Check',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+
+                  // Search Bar & Filter Chips
+                  if (_devices.isNotEmpty) ...[
+                    TextField(
+                      controller: _searchController,
+                      decoration: InputDecoration(
+                        hintText: isZh
+                            ? '按设备名称、IP 或品牌搜索...'
+                            : 'Search device by name, IP, or brand...',
+                        hintStyle: const TextStyle(
+                            fontSize: 12.5, color: Color(0xFFA1887F)),
+                        prefixIcon: const Icon(Icons.search_rounded,
+                            size: 20, color: primaryWarm),
+                        suffixIcon: _searchQuery.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear_rounded,
+                                    size: 18, color: softBrown),
+                                onPressed: () {
+                                  setState(() {
+                                    _searchController.clear();
+                                    _searchQuery = '';
+                                  });
+                                },
+                              )
+                            : null,
+                        filled: true,
+                        fillColor: warmCream,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 10),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                      onChanged: (val) {
+                        setState(() {
+                          _searchQuery = val.trim();
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 8),
+
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _buildFilterChip(
+                            isZh
+                                ? '全部 (${_devices.length})'
+                                : 'All (${_devices.length})',
+                            DeviceFilter.all,
+                          ),
+                          const SizedBox(width: 6),
+                          _buildFilterChip(
+                            isZh
+                                ? '待处理 ($riskyDevicesCount)'
+                                : 'Risky ($riskyDevicesCount)',
+                            DeviceFilter.risky,
+                          ),
+                          const SizedBox(width: 6),
+                          _buildFilterChip(
+                            isZh
+                                ? '很安全 (${_devices.length - riskyDevicesCount})'
+                                : 'Safe (${_devices.length - riskyDevicesCount})',
+                            DeviceFilter.clean,
+                          ),
+                          const SizedBox(width: 6),
+                          _buildFilterChip(
+                              isZh ? '路由器' : 'Routers', DeviceFilter.gateway),
+                          const SizedBox(width: 6),
+                          _buildFilterChip(
+                              isZh ? '摄像头' : 'Cameras', DeviceFilter.cameras),
+                          const SizedBox(width: 6),
+                          _buildFilterChip(
+                              isZh ? '智能家电' : 'Smart IoT', DeviceFilter.iot),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+
+                  // Discovered Devices Header
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        isZh
+                            ? '家里的设备清单 (${displayDevices.length})'
+                            : 'Home Devices (${displayDevices.length})',
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.bold,
+                          color: deepMocha,
+                        ),
+                      ),
+                      if (_devices.isNotEmpty)
+                        Text(
+                          isZh ? '点击设备可改名或查看修复指南' : 'Tap device to manage or fix',
+                          style:
+                              const TextStyle(fontSize: 11.5, color: softBrown),
+                        ),
+                    ],
                   ),
-                );
-              }),
-            const SizedBox(height: 24),
-          ],
-        ),
-      ),
+                  const SizedBox(height: 8),
+
+                  // Devices List
+                  if (_devices.isEmpty && !_isScanning)
+                    Container(
+                      padding: const EdgeInsets.symmetric(vertical: 36),
+                      alignment: Alignment.center,
+                      child: Column(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: const BoxDecoration(
+                              color: warmCream,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(Icons.wifi_find_rounded,
+                                size: 40, color: softBrown),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            isZh
+                                ? '还没有扫描结果哦。\n点击上方“一键扫描”开始体检（或点右上角 🎓 体验演示网络）。'
+                                : 'No scan results yet.\nTap "Scan Home Wi-Fi Devices" (or tap 🎓 top-right to try Demo Mode).',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                color: softBrown, fontSize: 13, height: 1.4),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (displayDevices.isEmpty && _devices.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      alignment: Alignment.center,
+                      child: Text(
+                        isZh
+                            ? '没有匹配当前筛选条件的设备。'
+                            : 'No devices match the current filter or search.',
+                        style: const TextStyle(color: softBrown),
+                      ),
+                    )
+                  else
+                    ...displayDevices.map((device) {
+                      return Card(
+                        elevation: 0.6,
+                        margin: const EdgeInsets.symmetric(vertical: 4),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16)),
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          leading: CircleAvatar(
+                            backgroundColor: device.hasIssues
+                                ? const Color(0xFFFFF3E0)
+                                : const Color(0xFFEAF5EE),
+                            child: Icon(
+                              _getDeviceCategoryIcon(device.category),
+                              color: device.hasIssues
+                                  ? const Color(0xFFD97706)
+                                  : const Color(0xFF2D6A4F),
+                              size: 22,
+                            ),
+                          ),
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  device.displayName,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 14,
+                                    color: deepMocha,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (device.isTrusted)
+                                Container(
+                                  margin: const EdgeInsets.only(left: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEAF5EE),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    isZh ? '自家' : 'TRUSTED',
+                                    style: const TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF2D6A4F),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          subtitle: Text(
+                            '${device.ip} • ${device.categoryLocalizedName(isZh)}',
+                            style: TextStyle(
+                                fontSize: 11.5, color: Colors.grey.shade700),
+                          ),
+                          trailing: device.hasIssues
+                              ? Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFDF2F2),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                        color: const Color(0xFFEF9A9A)),
+                                  ),
+                                  child: Text(
+                                    isZh
+                                        ? '${device.vulnerabilities.length} 项建议'
+                                        : '${device.vulnerabilities.length} Fix${device.vulnerabilities.length > 1 ? 'es' : ''}',
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFFC53030),
+                                    ),
+                                  ),
+                                )
+                              : const Icon(Icons.check_circle_outline,
+                                  color: Color(0xFF2D6A4F), size: 20),
+                          onTap: () => _openDeviceDetail(device),
+                        ),
+                      );
+                    }),
+                  const SizedBox(height: 24),
+                ],
+              ),
+            ),
     );
   }
 
@@ -938,22 +1230,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Icon(icon, color: color, size: 20),
           ),
           const SizedBox(width: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                  color: deepMocha,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  value,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                    color: deepMocha,
+                  ),
                 ),
-              ),
-              Text(
-                label,
-                style: const TextStyle(fontSize: 11, color: softBrown),
-              ),
-            ],
+                Text(
+                  label,
+                  style: const TextStyle(fontSize: 11, color: softBrown),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
           ),
         ],
       ),

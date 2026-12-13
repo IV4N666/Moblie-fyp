@@ -22,10 +22,12 @@ class NetworkInfoService {
   Future<NetworkContext> getCurrentNetworkContext() async {
     String? wifiIp;
     String? wifiName;
+    String? gatewayIp;
 
     try {
       wifiIp = await _networkInfo.getWifiIP();
       wifiName = await _networkInfo.getWifiName();
+      gatewayIp = await _networkInfo.getWifiGatewayIP();
     } catch (_) {
       // Fallback if platform permission not yet granted
     }
@@ -36,25 +38,43 @@ class NetworkInfoService {
     }
 
     // Default fallback if offline or in simulator
-    final finalIp = wifiIp ?? '192.168.1.105';
+    final finalIp = (wifiIp != null && wifiIp.isNotEmpty) ? wifiIp : '192.168.1.105';
     final parts = finalIp.split('.');
-    
+
     String prefix = '192.168.1';
-    String gateway = '192.168.1.1';
+    String resolvedGateway = '192.168.1.1';
 
     if (parts.length == 4) {
       prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-      gateway = '$prefix.1';
+      resolvedGateway = (gatewayIp != null &&
+              gatewayIp.isNotEmpty &&
+              gatewayIp != '0.0.0.0')
+          ? gatewayIp
+          : '$prefix.1';
     }
 
     return NetworkContext(
       localIp: finalIp,
       subnetPrefix: prefix,
-      gatewayIp: gateway,
-      wifiSsid: (wifiName != null && wifiName.isNotEmpty && wifiName != '<unknown ssid>')
+      gatewayIp: resolvedGateway,
+      wifiSsid: (wifiName != null &&
+              wifiName.isNotEmpty &&
+              wifiName != '<unknown ssid>')
           ? wifiName.replaceAll('"', '')
           : 'Home Wi-Fi',
     );
+  }
+
+  bool _isPrivateLanIpv4(String ip) {
+    if (ip.startsWith('192.168.') || ip.startsWith('10.')) return true;
+    if (ip.startsWith('172.')) {
+      final parts = ip.split('.');
+      if (parts.length == 4) {
+        final second = int.tryParse(parts[1]) ?? 0;
+        return second >= 16 && second <= 31;
+      }
+    }
+    return false;
   }
 
   Future<String?> _findLocalInterfaceIp() async {
@@ -63,9 +83,9 @@ class NetworkInfoService {
         type: InternetAddressType.IPv4,
         includeLoopback: false,
       );
-      for (var iface in interfaces) {
-        for (var addr in iface.addresses) {
-          if (!addr.isLoopback && addr.address.startsWith('192.168.') || addr.address.startsWith('10.') || addr.address.startsWith('172.')) {
+      for (final iface in interfaces) {
+        for (final addr in iface.addresses) {
+          if (!addr.isLoopback && _isPrivateLanIpv4(addr.address)) {
             return addr.address;
           }
         }

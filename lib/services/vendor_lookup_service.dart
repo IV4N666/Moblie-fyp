@@ -1,12 +1,55 @@
 import '../models/device_model.dart';
 
 class VendorLookupService {
-  /// Heuristically classifies the device and detects brand from IP position, open ports, and hostnames
+  // Curated high-frequency IEEE OUI prefixes for home routers, cameras, and IoT hardware
+  static const Map<String, String> _ouiVendors = {
+    '70:4F:57': 'TP-Link Technologies',
+    '1C:61:FB': 'TP-Link Technologies',
+    '50:C7:BF': 'TP-Link Technologies',
+    'B0:BE:76': 'TP-Link Technologies',
+    'C0:3F:0E': 'NETGEAR / Samsung',
+    '48:4C:A8': 'Huawei Technologies',
+    '00:E0:FC': 'Huawei Technologies',
+    'D8:6C:02': 'Belkin International',
+    '00:1A:A8': 'Apple Inc.',
+    '00:03:93': 'Apple Inc.',
+    'F0:18:98': 'Apple Inc.',
+    '3C:22:FB': 'Apple Inc.',
+    '00:1B:A9': 'HP Inc.',
+    '3C:D9:2B': 'HP Inc.',
+    'B4:2E:99': 'Gigabyte / Workstation PC',
+    'B8:27:EB': 'Raspberry Pi Foundation',
+    'DC:A6:32': 'Raspberry Pi Foundation',
+    '24:0A:C4': 'Espressif IoT (ESP32)',
+    '30:AE:A4': 'Espressif IoT (ESP32)',
+    '84:F3:EB': 'Espressif IoT (ESP8266)',
+    'C0:56:E3': 'Hikvision Digital',
+    '44:19:B6': 'Hikvision Digital',
+    '3C:EF:8C': 'Dahua Technology',
+    'E0:50:8B': 'Dahua Technology',
+    '00:17:88': 'Philips Hue Smart Lighting',
+    'EC:B5:FA': 'Philips Hue Smart Lighting',
+    '64:90:C1': 'Xiaomi Communications',
+    '28:6C:07': 'Xiaomi Communications',
+    '44:65:0D': 'Amazon Devices',
+    'F0:F0:A4': 'Amazon Devices',
+  };
+
+  static bool _matchesKeyword(String text, List<String> tokens) {
+    for (final token in tokens) {
+      final pattern = RegExp('(^|[^a-z0-9])${RegExp.escape(token)}([^a-z0-9]|\$)');
+      if (pattern.hasMatch(text)) return true;
+    }
+    return false;
+  }
+
+  /// Heuristically classifies the device and detects brand from IP position, open ports, MAC, and hostnames
   static DeviceCategory inferCategory({
     required String ip,
     required String? gatewayIp,
     required List<int> openPorts,
     required String hostname,
+    String? macAddress,
   }) {
     final lowerHost = hostname.toLowerCase();
 
@@ -17,15 +60,22 @@ class VendorLookupService {
 
     // 2. Smart Cameras
     if (openPorts.contains(554) ||
+        openPorts.contains(8554) ||
+        openPorts.contains(37777) ||
         openPorts.contains(2323) ||
-        lowerHost.contains('cam') ||
-        lowerHost.contains('dahua') ||
-        lowerHost.contains('hikvision') ||
-        lowerHost.contains('reolink') ||
-        lowerHost.contains('wyze') ||
-        lowerHost.contains('eufy') ||
-        lowerHost.contains('ring') ||
-        lowerHost.contains('nest')) {
+        _matchesKeyword(lowerHost, [
+          'cam',
+          'ipcam',
+          'camera',
+          'tapo',
+          'dahua',
+          'hikvision',
+          'reolink',
+          'wyze',
+          'eufy',
+          'ring',
+          'nest-cam',
+        ])) {
       return DeviceCategory.smartCamera;
     }
 
@@ -33,12 +83,17 @@ class VendorLookupService {
     if (openPorts.contains(515) ||
         openPorts.contains(631) ||
         openPorts.contains(9100) ||
-        lowerHost.contains('printer') ||
-        lowerHost.contains('epson') ||
-        lowerHost.contains('hp') ||
-        lowerHost.contains('canon') ||
-        lowerHost.contains('brother') ||
-        lowerHost.contains('xerox')) {
+        _matchesKeyword(lowerHost, [
+          'printer',
+          'laserjet',
+          'officejet',
+          'deskjet',
+          'epson',
+          'hp',
+          'canon',
+          'brother',
+          'xerox',
+        ])) {
       return DeviceCategory.printer;
     }
 
@@ -46,13 +101,18 @@ class VendorLookupService {
     if (openPorts.contains(7000) ||
         openPorts.contains(8008) ||
         openPorts.contains(8009) ||
-        lowerHost.contains('tv') ||
-        lowerHost.contains('roku') ||
-        lowerHost.contains('chromecast') ||
-        lowerHost.contains('apple-tv') ||
-        lowerHost.contains('bravia') ||
-        lowerHost.contains('shield') ||
-        lowerHost.contains('firetv')) {
+        _matchesKeyword(lowerHost, [
+          'tv',
+          'smarttv',
+          'roku',
+          'chromecast',
+          'appletv',
+          'apple-tv',
+          'bravia',
+          'shield',
+          'firetv',
+          'sonos',
+        ])) {
       return DeviceCategory.entertainment;
     }
 
@@ -60,122 +120,152 @@ class VendorLookupService {
     if (openPorts.contains(445) ||
         openPorts.contains(3389) ||
         openPorts.contains(22) ||
-        lowerHost.contains('macbook') ||
-        lowerHost.contains('pc') ||
-        lowerHost.contains('desktop') ||
-        lowerHost.contains('laptop') ||
-        lowerHost.contains('thinkpad') ||
-        lowerHost.contains('dell') ||
-        lowerHost.contains('surface')) {
+        _matchesKeyword(lowerHost, [
+          'macbook',
+          'imac',
+          'pc',
+          'desktop',
+          'laptop',
+          'workstation',
+          'thinkpad',
+          'dell',
+          'lenovo',
+          'surface',
+        ])) {
       return DeviceCategory.computer;
     }
 
     // 6. Mobile Devices
-    if (lowerHost.contains('iphone') ||
-        lowerHost.contains('ipad') ||
-        lowerHost.contains('android') ||
-        lowerHost.contains('galaxy') ||
-        lowerHost.contains('pixel') ||
-        lowerHost.contains('oneplus')) {
+    if (_matchesKeyword(lowerHost, [
+      'iphone',
+      'ipad',
+      'android',
+      'galaxy',
+      'pixel',
+      'oneplus',
+      'redmi',
+    ])) {
       return DeviceCategory.phoneOrTablet;
     }
 
     // 7. Generic IoT / Smart Home
     if (openPorts.contains(1883) ||
+        openPorts.contains(8883) ||
+        openPorts.contains(5683) ||
         openPorts.contains(1900) ||
         openPorts.contains(80) ||
         openPorts.contains(8080) ||
-        lowerHost.contains('esp') ||
-        lowerHost.contains('tuya') ||
-        lowerHost.contains('sonoff') ||
-        lowerHost.contains('hue') ||
-        lowerHost.contains('tasmota') ||
-        lowerHost.contains('raspberry') ||
-        lowerHost.contains('homeassistant')) {
+        _matchesKeyword(lowerHost, [
+          'esp',
+          'esp32',
+          'esp8266',
+          'tuya',
+          'sonoff',
+          'hue',
+          'wemo',
+          'tasmota',
+          'raspberry',
+          'raspberrypi',
+          'homeassistant',
+          'aqara',
+          'mijia',
+        ])) {
       return DeviceCategory.iotDevice;
     }
 
     return DeviceCategory.unknown;
   }
 
-  /// Identifies manufacturer name from hostname cues, open ports, and IP
-  static String inferVendor(String hostname, String ip, String? gatewayIp) {
-    if (ip == gatewayIp || ip.endsWith('.1')) {
-      return 'Router / Network Gateway';
+  /// Identifies manufacturer name from MAC OUI, hostname cues, and IP
+  static String inferVendor(
+    String hostname,
+    String ip,
+    String? gatewayIp, {
+    String? macAddress,
+  }) {
+    if (macAddress != null && macAddress.length >= 8) {
+      final prefix = macAddress.substring(0, 8).toUpperCase().replaceAll('-', ':');
+      final ouiMatch = _ouiVendors[prefix];
+      if (ouiMatch != null) return ouiMatch;
     }
 
     final lower = hostname.toLowerCase();
-    if (lower.contains('apple') ||
-        lower.contains('iphone') ||
-        lower.contains('macbook') ||
-        lower.contains('ipad')) {
+
+    if (_matchesKeyword(lower, ['apple', 'iphone', 'macbook', 'ipad', 'imac', 'airpods'])) {
       return 'Apple Inc.';
     }
-    if (lower.contains('samsung') || lower.contains('galaxy')) {
+    if (_matchesKeyword(lower, ['samsung', 'galaxy'])) {
       return 'Samsung Electronics';
     }
-    if (lower.contains('google') ||
-        lower.contains('pixel') ||
-        lower.contains('nest') ||
-        lower.contains('chromecast')) {
+    if (_matchesKeyword(lower, ['google', 'pixel', 'nest', 'chromecast'])) {
       return 'Google LLC';
     }
-    if (lower.contains('amazon') ||
-        lower.contains('echo') ||
-        lower.contains('kindle') ||
-        lower.contains('firetv')) {
-      return 'Amazon';
+    if (_matchesKeyword(lower, ['amazon', 'echo', 'kindle', 'firetv'])) {
+      return 'Amazon Devices';
     }
-    if (lower.contains('tplink') || lower.contains('tp-link')) {
+    if (_matchesKeyword(lower, ['tplink', 'tp-link', 'archer', 'tapo', 'deco'])) {
       return 'TP-Link Technologies';
     }
-    if (lower.contains('asus')) {
+    if (_matchesKeyword(lower, ['asus', 'rt-ax', 'rt-ac'])) {
       return 'ASUS';
     }
-    if (lower.contains('netgear')) {
+    if (_matchesKeyword(lower, ['netgear', 'orbi', 'nighthawk'])) {
       return 'NETGEAR';
     }
-    if (lower.contains('ubiquiti') || lower.contains('unifi')) {
+    if (_matchesKeyword(lower, ['ubiquiti', 'unifi', 'ubnt'])) {
       return 'Ubiquiti Networks';
     }
-    if (lower.contains('synology') || lower.contains('qnap')) {
+    if (_matchesKeyword(lower, ['huawei', 'honor'])) {
+      return 'Huawei Technologies';
+    }
+    if (_matchesKeyword(lower, ['belkin', 'wemo', 'linksys'])) {
+      return 'Belkin International';
+    }
+    if (_matchesKeyword(lower, ['synology', 'diskstation', 'qnap'])) {
       return 'NAS Storage System';
     }
-    if (lower.contains('sonos')) {
+    if (_matchesKeyword(lower, ['sonos'])) {
       return 'Sonos Audio';
     }
-    if (lower.contains('philips') || lower.contains('hue')) {
+    if (_matchesKeyword(lower, ['philips', 'hue'])) {
       return 'Philips Hue Smart Lighting';
     }
-    if (lower.contains('xiaomi') || lower.contains('mi')) {
-      return 'Xiaomi';
+    if (_matchesKeyword(lower, ['xiaomi', 'mijia', 'redmi', 'aqara', 'roborock'])) {
+      return 'Xiaomi Ecosystem';
     }
-    if (lower.contains('hikvision')) {
+    if (_matchesKeyword(lower, ['hikvision', 'ezviz'])) {
       return 'Hikvision Digital';
     }
-    if (lower.contains('dahua')) {
+    if (_matchesKeyword(lower, ['dahua', 'imou'])) {
       return 'Dahua Technology';
     }
-    if (lower.contains('reolink')) {
+    if (_matchesKeyword(lower, ['reolink'])) {
       return 'Reolink Security';
     }
-    if (lower.contains('wyze')) {
+    if (_matchesKeyword(lower, ['wyze'])) {
       return 'Wyze Labs';
     }
-    if (lower.contains('epson')) {
+    if (_matchesKeyword(lower, ['epson'])) {
       return 'Epson';
     }
-    if (lower.contains('brother')) {
+    if (_matchesKeyword(lower, ['brother'])) {
       return 'Brother Industries';
     }
-    if (lower.contains('canon')) {
+    if (_matchesKeyword(lower, ['canon'])) {
       return 'Canon';
     }
-    if (lower.contains('hp') || lower.contains('hewlett')) {
+    if (_matchesKeyword(lower, ['hp', 'hewlett', 'laserjet', 'officejet'])) {
       return 'HP Inc.';
     }
-    if (lower.contains('raspberry')) {
+    if (_matchesKeyword(lower, ['raspberry', 'raspberrypi'])) {
       return 'Raspberry Pi Foundation';
+    }
+    if (_matchesKeyword(lower, ['esp', 'esp32', 'esp8266', 'espressif'])) {
+      return 'Espressif Systems';
+    }
+
+    if (ip == gatewayIp || ip.endsWith('.1')) {
+      return 'Router / Network Gateway';
     }
 
     return 'Network Connected Device';

@@ -16,12 +16,14 @@ class PortInfo {
   final String serviceName;
   final bool isSecure;
   final String description;
+  final String? banner;
 
   const PortInfo({
     required this.port,
     required this.serviceName,
     required this.isSecure,
     required this.description,
+    this.banner,
   });
 
   PortInfo copyWith({
@@ -29,12 +31,14 @@ class PortInfo {
     String? serviceName,
     bool? isSecure,
     String? description,
+    String? banner,
   }) {
     return PortInfo(
       port: port ?? this.port,
       serviceName: serviceName ?? this.serviceName,
       isSecure: isSecure ?? this.isSecure,
       description: description ?? this.description,
+      banner: banner ?? this.banner,
     );
   }
 }
@@ -68,6 +72,8 @@ class DiscoveredDevice {
 
   bool get hasIssues => vulnerabilities.isNotEmpty;
 
+  int get securityScore => (100 - riskScoreDeduction).clamp(0, 100);
+
   String get displayName {
     if (customAlias != null && customAlias!.trim().isNotEmpty) {
       return customAlias!;
@@ -100,11 +106,34 @@ class DiscoveredDevice {
     }
   }
 
+  String categoryLocalizedName(bool isZh) {
+    if (!isZh) return categoryDisplayName;
+    switch (category) {
+      case DeviceCategory.gateway:
+        return '路由器 / 家庭网关';
+      case DeviceCategory.smartCamera:
+        return '智能摄像头 / 监控';
+      case DeviceCategory.iotDevice:
+        return '智能家居设备 (IoT)';
+      case DeviceCategory.printer:
+        return '网络打印机';
+      case DeviceCategory.computer:
+        return '电脑 / 工作站';
+      case DeviceCategory.phoneOrTablet:
+        return '手机 / 平板设备';
+      case DeviceCategory.entertainment:
+        return '智能电视 / 影音盒子';
+      case DeviceCategory.unknown:
+        return '未识别设备';
+    }
+  }
+
   DiscoveredDevice copyWith({
     String? ip,
     String? macAddress,
     String? hostname,
     String? customAlias,
+    bool clearCustomAlias = false,
     String? vendor,
     DeviceCategory? category,
     List<PortInfo>? openPorts,
@@ -117,7 +146,7 @@ class DiscoveredDevice {
       ip: ip ?? this.ip,
       macAddress: macAddress ?? this.macAddress,
       hostname: hostname ?? this.hostname,
-      customAlias: customAlias ?? this.customAlias,
+      customAlias: clearCustomAlias ? null : (customAlias ?? this.customAlias),
       vendor: vendor ?? this.vendor,
       category: category ?? this.category,
       openPorts: openPorts ?? List.from(this.openPorts),

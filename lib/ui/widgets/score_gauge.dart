@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../models/security_model.dart';
+import '../../services/app_settings_service.dart';
 
 class ScoreGauge extends StatelessWidget {
   final int score;
@@ -27,16 +28,13 @@ class ScoreGauge extends StatelessWidget {
     return const Color(0xFFFFEBEE);
   }
 
-  String _getScoreLabel(int s) {
-    final tier = SecurityTierExtension.fromScore(s);
-    return tier.displayName;
-  }
-
   @override
   Widget build(BuildContext context) {
+    final isZh = AppSettingsService().isChinese;
     final color = _getScoreColor(score);
     final bgColor = _getScoreBgColor(score);
-    final label = _getScoreLabel(score);
+    final tier = SecurityTierExtension.fromScore(score);
+    final label = tier.localizedName(isZh);
 
     return SizedBox(
       width: size,
@@ -44,17 +42,15 @@ class ScoreGauge extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          // Background soft track
           SizedBox(
             width: size,
             height: size,
-            child: CircularProgressIndicator(
+            child: const CircularProgressIndicator(
               value: 1.0,
               strokeWidth: 12,
-              valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFEFEBE9)),
+              valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFEFEBE9)),
             ),
           ),
-          // Score progress arc with smooth rounded cap
           TweenAnimationBuilder<double>(
             tween: Tween<double>(begin: 0.0, end: score / 100.0),
             duration: const Duration(milliseconds: 1100),
@@ -72,7 +68,6 @@ class ScoreGauge extends StatelessWidget {
               );
             },
           ),
-          // Inner score display
           Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -81,17 +76,17 @@ class ScoreGauge extends StatelessWidget {
                 style: TextStyle(
                   fontSize: size * 0.28,
                   fontWeight: FontWeight.w900,
-                  color: const Color(0xFF4E342E), // Warm deep mocha
+                  color: const Color(0xFF4E342E),
                   height: 1.0,
                   letterSpacing: -1.0,
                 ),
               ),
               Text(
-                'out of 100',
+                isZh ? '满分 100 分' : 'out of 100',
                 style: TextStyle(
-                  fontSize: size * 0.075,
+                  fontSize: size * 0.072,
                   fontWeight: FontWeight.w500,
-                  color: const Color(0xFF8D6E63), // Soft warm brown
+                  color: const Color(0xFF8D6E63),
                 ),
               ),
               const SizedBox(height: 6),
@@ -105,10 +100,10 @@ class ScoreGauge extends StatelessWidget {
                 child: Text(
                   label,
                   style: TextStyle(
-                    fontSize: size * 0.07,
+                    fontSize: size * (isZh ? 0.062 : 0.07),
                     fontWeight: FontWeight.bold,
                     color: color,
-                    letterSpacing: 0.4,
+                    letterSpacing: 0.3,
                   ),
                 ),
               ),

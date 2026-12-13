@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../models/device_model.dart';
 import '../../models/security_model.dart';
+import '../../services/app_settings_service.dart';
 import '../../services/network_info_service.dart';
 import 'hidden_camera_screen.dart';
 import 'custom_port_scan_screen.dart';
@@ -14,7 +15,13 @@ class ExpertDashboardView extends StatelessWidget {
   final List<DiscoveredDevice> devices;
   final int overallScore;
   final SecurityTier tier;
+  final bool isScanning;
+  final double scanProgress;
+  final String scanStatusText;
+  final bool isDemoMode;
   final VoidCallback onReScan;
+  final VoidCallback? onStopScan;
+  final ValueChanged<DiscoveredDevice>? onDeviceUpdated;
 
   const ExpertDashboardView({
     super.key,
@@ -23,6 +30,12 @@ class ExpertDashboardView extends StatelessWidget {
     required this.overallScore,
     required this.tier,
     required this.onReScan,
+    this.isScanning = false,
+    this.scanProgress = 0.0,
+    this.scanStatusText = '',
+    this.isDemoMode = false,
+    this.onStopScan,
+    this.onDeviceUpdated,
   });
 
   static const Color primaryWarm = Color(0xFF6D4C41);
@@ -39,40 +52,155 @@ class ExpertDashboardView extends StatelessWidget {
     }
 
     final buffer = StringBuffer();
-    buffer.writeln('IP Address,Hostname,MAC Address,Vendor,Category,Open Ports,Risk Penalty,Response Latency (ms)');
+    buffer.writeln(
+        'IP Address,Display Name,Hostname,MAC Address,Vendor,Category,Trusted,Security Score,Open Ports,Risk Deduction,Latency (ms)');
 
     for (final dev in devices) {
       final openPortsStr = dev.openPorts.map((p) => p.port).join(';');
       buffer.writeln(
-        '${dev.ip},"${dev.displayName}","${dev.macAddress ?? "N/A"}","${dev.vendor}","${dev.categoryDisplayName}","$openPortsStr",-${dev.riskScoreDeduction},${dev.responseTimeMs}',
+        '${dev.ip},"${dev.displayName}","${dev.hostname}","${dev.macAddress ?? "N/A"}","${dev.vendor}","${dev.categoryDisplayName}",${dev.isTrusted},${dev.securityScore},"$openPortsStr",-${dev.riskScoreDeduction},${dev.responseTimeMs}',
       );
     }
 
     Clipboard.setData(ClipboardData(text: buffer.toString()));
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('✅ Subnet inventory exported to CSV and copied to clipboard!'),
+        content:
+            Text('✅ Subnet inventory exported to CSV and copied to clipboard!'),
         backgroundColor: primaryWarm,
+      ),
+    );
+  }
+
+  void _showEngineTuningModal(BuildContext context) {
+    final settings = AppSettingsService();
+    double timeout = settings.portScanTimeoutMs.toDouble();
+    double workers = settings.maxParallelSockets.toDouble();
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: backgroundWarm,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.tune_rounded, color: primaryWarm),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Scanner Engine Tuning (Expert)',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: textDark,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('TCP Socket Connect Timeout',
+                      style: TextStyle(fontSize: 13, color: textDark)),
+                  Text('${timeout.toInt()} ms',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold, color: primaryWarm)),
+                ],
+              ),
+              Slider(
+                value: timeout,
+                min: 80,
+                max: 800,
+                divisions: 18,
+                activeColor: primaryWarm,
+                onChanged: (v) => setModalState(() => timeout = v),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Concurrent Host Worker Batch',
+                      style: TextStyle(fontSize: 13, color: textDark)),
+                  Text('${workers.toInt()} hosts',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold, color: primaryWarm)),
+                ],
+              ),
+              Slider(
+                value: workers,
+                min: 10,
+                max: 60,
+                divisions: 10,
+                activeColor: primaryWarm,
+                onChanged: (v) => setModalState(() => workers = v),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primaryWarm,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () {
+                    settings.updateSettings(
+                      timeoutMs: timeout.toInt(),
+                      maxParallel: workers.toInt(),
+                    );
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                            'Engine updated: ${timeout.toInt()}ms timeout • ${workers.toInt()} parallel workers'),
+                        backgroundColor: primaryWarm,
+                      ),
+                    );
+                  },
+                  child: const Text('Apply Engine Parameters',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final settings = AppSettingsService();
     final totalRisky = devices.where((d) => d.hasIssues).length;
     final totalSafe = devices.length - totalRisky;
     final avgLatency = devices.isNotEmpty
-        ? (devices.fold(0, (sum, d) => sum + d.responseTimeMs) / devices.length).toStringAsFixed(1)
+        ? (devices.fold(0, (sum, d) => sum + d.responseTimeMs) / devices.length)
+            .toStringAsFixed(1)
         : '0';
 
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       children: [
-        // Technical HUD Banner
+        // Technical HUD Banner with Live Subnet Sweep Controls
         Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
-            color: const Color(0xFF3E2723), // Deep Cocoa HUD
+            color: const Color(0xFF3E2723),
             borderRadius: BorderRadius.circular(20),
             boxShadow: [
               BoxShadow(
@@ -88,11 +216,12 @@ class ExpertDashboardView extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
+                  const Row(
                     children: [
-                      const Icon(Icons.terminal_rounded, color: Color(0xFFFFCCBC), size: 20),
-                      const SizedBox(width: 8),
-                      const Text(
+                      Icon(Icons.terminal_rounded,
+                          color: Color(0xFFFFCCBC), size: 20),
+                      SizedBox(width: 8),
+                      Text(
                         'EXPERT TECHNICAL HUD',
                         style: TextStyle(
                           color: Color(0xFFFFCCBC),
@@ -103,16 +232,39 @@ class ExpertDashboardView extends StatelessWidget {
                       ),
                     ],
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF5D4037),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      'Subnet: ${networkContext?.subnetPrefix ?? "192.168.1"}.0/24',
-                      style: const TextStyle(color: Colors.white, fontSize: 11, fontFamily: 'monospace'),
-                    ),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF5D4037),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '${networkContext?.subnetPrefix ?? "192.168.1"}.0/24',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        onTap: () => _showEngineTuningModal(context),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.all(5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF5D4037),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(Icons.tune_rounded,
+                              size: 15, color: Color(0xFFFFE0B2)),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -120,27 +272,125 @@ class ExpertDashboardView extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  _buildHudMetric('Total Hosts', '${devices.length}', const Color(0xFFFFE0B2)),
-                  _buildHudMetric('Vulnerable', '$totalRisky', totalRisky > 0 ? const Color(0xFFFF8A80) : const Color(0xFFB9F6CA)),
-                  _buildHudMetric('Hardened', '$totalSafe', const Color(0xFFB9F6CA)),
-                  _buildHudMetric('Avg RTT', '$avgLatency ms', const Color(0xFFE0E0E0)),
-                  _buildHudMetric('CVSS Score', '$overallScore/100', const Color(0xFFFFD54F)),
+                  _buildHudMetric(
+                      'Total Hosts', '${devices.length}', const Color(0xFFFFE0B2)),
+                  _buildHudMetric(
+                    'Vulnerable',
+                    '$totalRisky',
+                    totalRisky > 0
+                        ? const Color(0xFFFF8A80)
+                        : const Color(0xFFB9F6CA),
+                  ),
+                  _buildHudMetric(
+                      'Hardened', '$totalSafe', const Color(0xFFB9F6CA)),
+                  _buildHudMetric(
+                      'Avg RTT', '$avgLatency ms', const Color(0xFFE0E0E0)),
+                  _buildHudMetric('Hygiene', '$overallScore/100',
+                      const Color(0xFFFFD54F)),
                 ],
               ),
               const Divider(color: Color(0xFF5D4037), height: 20),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Gateway: ${networkContext?.gatewayIp ?? "192.168.1.1"} | Local: ${networkContext?.localIp ?? "192.168.1.105"}',
-                    style: const TextStyle(color: Color(0xFFD7CCC8), fontSize: 11, fontFamily: 'monospace'),
+                  Expanded(
+                    child: Text(
+                      'GW: ${networkContext?.gatewayIp ?? "192.168.1.1"} | Local: ${networkContext?.localIp ?? "192.168.1.105"} | ${settings.portScanTimeoutMs}ms/${settings.maxParallelSockets}w',
+                      style: const TextStyle(
+                        color: Color(0xFFD7CCC8),
+                        fontSize: 10.5,
+                        fontFamily: 'monospace',
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Text(
                     'Tier: ${tier.displayName}',
-                    style: const TextStyle(color: Color(0xFFFFCCBC), fontSize: 11, fontWeight: FontWeight.bold),
+                    style: const TextStyle(
+                      color: Color(0xFFFFCCBC),
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: isScanning ? null : onReScan,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF8D6E63),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      icon: isScanning
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                valueColor:
+                                    AlwaysStoppedAnimation<Color>(Colors.white),
+                              ),
+                            )
+                          : const Icon(Icons.radar_rounded, size: 17),
+                      label: Text(
+                        isScanning
+                            ? 'Sweeping /24 Subnet...'
+                            : (isDemoMode
+                                ? 'Run Demo Testbed Sweep'
+                                : 'Execute /24 Subnet Sweep'),
+                        style: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                  if (isScanning && onStopScan != null) ...[
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: onStopScan,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFFF8A80),
+                        side: const BorderSide(color: Color(0xFFFF8A80)),
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 10, horizontal: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: const Text('Abort',
+                          style: TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ],
+              ),
+              if (isScanning) ...[
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: scanProgress,
+                    minHeight: 4,
+                    backgroundColor: const Color(0xFF5D4037),
+                    valueColor: const AlwaysStoppedAnimation<Color>(
+                        Color(0xFFFFD54F)),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  scanStatusText,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                    color: Color(0xFFD7CCC8),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -149,8 +399,9 @@ class ExpertDashboardView extends StatelessWidget {
 
         // Expert Tools Row
         const Text(
-          'Advanced Diagnostic Tools',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
+          'Advanced Diagnostic & Inspection Suite',
+          style: TextStyle(
+              fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
         ),
         const SizedBox(height: 10),
 
@@ -161,11 +412,16 @@ class ExpertDashboardView extends StatelessWidget {
                 context,
                 icon: Icons.videocam_rounded,
                 title: 'Camera Sniffer',
-                subtitle: 'RTSP / ONVIF',
+                subtitle: 'RTSP / Hikvision / Dahua',
                 color: Colors.red.shade700,
                 onTap: () => Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => HiddenCameraScreen(currentDevices: devices)),
+                  MaterialPageRoute(
+                    builder: (_) => HiddenCameraScreen(
+                      currentDevices: devices,
+                      isDemoMode: isDemoMode,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -174,14 +430,15 @@ class ExpertDashboardView extends StatelessWidget {
               child: _buildToolButton(
                 context,
                 icon: Icons.manage_search_rounded,
-                title: 'Port Scanner',
-                subtitle: 'Custom Ranges',
+                title: 'Port & Banner',
+                subtitle: 'Custom TCP Probe',
                 color: Colors.blue.shade700,
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => CustomPortScanScreen(
-                      initialIp: devices.isNotEmpty ? devices.first.ip : '192.168.1.1',
+                      initialIp:
+                          devices.isNotEmpty ? devices.first.ip : '192.168.1.1',
                     ),
                   ),
                 ),
@@ -198,14 +455,15 @@ class ExpertDashboardView extends StatelessWidget {
               child: _buildToolButton(
                 context,
                 icon: Icons.network_ping_rounded,
-                title: 'Ping / Jitter',
-                subtitle: 'Stability Diagnostic',
+                title: 'Ping & Jitter',
+                subtitle: 'RFC 3550 Latency',
                 color: Colors.purple.shade700,
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => PingDiagnosticScreen(
-                      initialHost: networkContext?.gatewayIp ?? '192.168.1.1',
+                      initialHost:
+                          networkContext?.gatewayIp ?? '192.168.1.1',
                     ),
                   ),
                 ),
@@ -217,7 +475,7 @@ class ExpertDashboardView extends StatelessWidget {
                 context,
                 icon: Icons.psychology_rounded,
                 title: 'AI Anomalies',
-                subtitle: 'Unsupervised ML',
+                subtitle: 'Baseline Vectors',
                 color: Colors.amber.shade900,
                 onTap: () => Navigator.push(
                   context,
@@ -238,16 +496,19 @@ class ExpertDashboardView extends StatelessWidget {
           children: [
             Text(
               'Subnet Data Grid (${devices.length})',
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
+              style: const TextStyle(
+                  fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
             ),
             TextButton.icon(
               style: TextButton.styleFrom(
                 foregroundColor: primaryWarm,
                 backgroundColor: const Color(0xFFEFEBE9),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
               ),
               icon: const Icon(Icons.download_rounded, size: 16),
-              label: const Text('Export CSV', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              label: const Text('Export CSV',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
               onPressed: () => _exportSubnetCsv(context),
             ),
           ],
@@ -255,12 +516,21 @@ class ExpertDashboardView extends StatelessWidget {
 
         const SizedBox(height: 10),
 
-        // High-Density Data Grid
         if (devices.isEmpty)
           Container(
             padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(color: cardWarm, borderRadius: BorderRadius.circular(16)),
-            child: const Center(child: Text('No active hosts discovered. Tap Scan to sweep subnet.')),
+            decoration: BoxDecoration(
+              color: cardWarm,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFEFEBE9)),
+            ),
+            child: const Center(
+              child: Text(
+                'No active hosts discovered yet. Tap "Execute /24 Subnet Sweep" above (or enable Demo Testbed icon in top bar).',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: primaryWarm),
+              ),
+            ),
           )
         else
           ...devices.map((dev) => _buildHighDensityRow(context, dev)),
@@ -273,7 +543,12 @@ class ExpertDashboardView extends StatelessWidget {
       children: [
         Text(
           value,
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: color, fontFamily: 'monospace'),
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 15,
+            color: color,
+            fontFamily: 'monospace',
+          ),
         ),
         const SizedBox(height: 2),
         Text(
@@ -326,16 +601,21 @@ class ExpertDashboardView extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: textDark),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        color: textDark),
                   ),
                   Text(
                     subtitle,
-                    style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                    style:
+                        TextStyle(fontSize: 10, color: Colors.grey.shade600),
                   ),
                 ],
               ),
             ),
-            Icon(Icons.chevron_right_rounded, size: 18, color: Colors.grey.shade400),
+            Icon(Icons.chevron_right_rounded,
+                size: 18, color: Colors.grey.shade400),
           ],
         ),
       ),
@@ -343,106 +623,136 @@ class ExpertDashboardView extends StatelessWidget {
   }
 
   Widget _buildHighDensityRow(BuildContext context, DiscoveredDevice dev) {
-    final statusColor = dev.hasIssues ? Colors.red.shade700 : Colors.green.shade700;
+    final statusColor =
+        dev.hasIssues ? Colors.red.shade700 : Colors.green.shade700;
     final ports = dev.openPorts.map((p) => p.port).toList();
+    final firstBanner = dev.openPorts
+        .where((p) => p.banner != null && p.banner!.isNotEmpty)
+        .map((p) => p.banner!)
+        .firstOrNull;
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: cardWarm,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: dev.hasIssues ? const Color(0xFFFFCDD2) : const Color(0xFFEFEBE9)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 8,
-            height: 38,
-            decoration: BoxDecoration(
-              color: statusColor,
-              borderRadius: BorderRadius.circular(4),
-            ),
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => DeviceDetailScreen(
+            device: dev,
+            gatewayIp: networkContext?.gatewayIp,
+            isDemoMode: isDemoMode,
+            onDeviceUpdated: onDeviceUpdated,
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
+        ),
+      ),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: cardWarm,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: dev.hasIssues
+                ? const Color(0xFFFFCDD2)
+                : const Color(0xFFEFEBE9),
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 8,
+              height: 42,
+              decoration: BoxDecoration(
+                color: statusColor,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        dev.ip,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: textDark,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: backgroundWarm,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: Colors.grey.shade300),
+                        ),
+                        child: Text(
+                          dev.categoryDisplayName.split(' ').first,
+                          style: TextStyle(
+                              fontSize: 10, color: Colors.grey.shade700),
+                        ),
+                      ),
+                      if (dev.isTrusted) ...[
+                        const SizedBox(width: 6),
+                        const Icon(Icons.verified_rounded,
+                            size: 13, color: Color(0xFF2D6A4F)),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${dev.displayName} • ${dev.vendor}',
+                    style:
+                        TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (ports.isNotEmpty) ...[
+                    const SizedBox(height: 3),
                     Text(
-                      dev.ip,
-                      style: const TextStyle(
+                      'Ports: ${ports.join(', ')}${firstBanner != null ? " • $firstBanner" : ""}',
+                      style: TextStyle(
+                        fontSize: 10,
                         fontFamily: 'monospace',
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                        color: textDark,
+                        color: Colors.grey.shade800,
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: backgroundWarm,
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: Colors.grey.shade300),
-                      ),
-                      child: Text(
-                        dev.categoryDisplayName.split(' ').first,
-                        style: TextStyle(fontSize: 10, color: Colors.grey.shade700),
-                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  dev.hasIssues
+                      ? '${dev.securityScore}/100'
+                      : 'CLEAN (100)',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                    color: statusColor,
+                  ),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${dev.displayName} • ${dev.vendor}',
-                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                  overflow: TextOverflow.ellipsis,
+                  '${dev.responseTimeMs} ms',
+                  style: TextStyle(fontSize: 10, color: Colors.grey.shade500),
                 ),
-                if (ports.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Open Ports: ${ports.join(', ')}',
-                    style: TextStyle(fontSize: 10, fontFamily: 'monospace', color: Colors.grey.shade800),
-                  ),
-                ],
               ],
             ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                dev.hasIssues ? '-${dev.riskScoreDeduction} pts' : 'CLEAN',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 12,
-                  color: statusColor,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '${dev.responseTimeMs} ms',
-                style: TextStyle(fontSize: 10, color: Colors.grey.shade500),
-              ),
-            ],
-          ),
-          const SizedBox(width: 4),
-          IconButton(
-            icon: const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: primaryWarm),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => DeviceDetailScreen(
-                  device: dev,
-                  gatewayIp: networkContext?.gatewayIp,
-                ),
-              ),
-            ),
-          ),
-        ],
+            const SizedBox(width: 6),
+            const Icon(Icons.arrow_forward_ios_rounded,
+                size: 13, color: primaryWarm),
+          ],
+        ),
       ),
     );
   }

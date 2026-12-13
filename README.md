@@ -1,4 +1,4 @@
-# 🛡️ Wi-Fi Security Guardian
+# <img src="assets/icons/app_icon.png" width="38" align="top" style="border-radius:9px" alt="App Icon"> Wi-Fi Security Guardian
 
 A standalone, non-technical friendly mobile application built with Flutter that detects all connected devices on your local Wi-Fi, computes a transparent **0–100 Security Hygiene Score**, identifies vulnerable open services, and provides **plain-English step-by-step interactive remediation checklists**, **unsupervised AI behavioral anomaly detection**, and **exportable audit reports**.
 

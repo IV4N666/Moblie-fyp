@@ -12,7 +12,8 @@ class SecurityScoringService {
   }
 
   /// Evaluates the complete health and hygiene score (0 to 100) of the network
-  /// following Section 3.8 & 4.3 of the FYP specification.
+  /// following Section 3.8 & 4.3 of the FYP specification (mean device hygiene
+  /// score weighted by critical exposure and excessive unidentified endpoints).
   static NetworkAuditResult evaluateNetworkHealth({
     required String subnet,
     required String localIp,
@@ -33,31 +34,50 @@ class SecurityScoringService {
       );
     }
 
-    int score = 100;
+    int sumDeviceScores = 0;
+    int unknownUntrustedCount = 0;
+    int criticalDevicesCount = 0;
     final List<SecurityVulnerability> allIssues = [];
 
-    int unknownDeviceCount = 0;
-
     for (final device in devices) {
-      if (device.category == DeviceCategory.unknown) {
-        unknownDeviceCount++;
+      final devScore = calculateDeviceScore(device);
+      sumDeviceScores += devScore;
+
+      if (device.category == DeviceCategory.unknown && !device.isTrusted) {
+        unknownUntrustedCount++;
+      }
+
+      if (device.vulnerabilities.any((v) => v.riskLevel == RiskLevel.critical)) {
+        criticalDevicesCount++;
       }
 
       for (final vuln in device.vulnerabilities) {
-        score -= vuln.penaltyPoints;
         if (!allIssues.any((i) => i.id == vuln.id)) {
           allIssues.add(vuln);
         }
       }
     }
 
-    // Penalty for excessive unknown devices on primary Wi-Fi
-    if (unknownDeviceCount > 3) {
-      score -= 10;
+    // Sort issues by risk priority (CRITICAL -> HIGH -> MEDIUM -> LOW)
+    allIssues.sort((a, b) {
+      final cmp = b.riskLevel.priority.compareTo(a.riskLevel.priority);
+      if (cmp != 0) return cmp;
+      return b.penaltyPoints.compareTo(a.penaltyPoints);
+    });
+
+    int networkScore = (sumDeviceScores / devices.length).round();
+
+    // Network-level penalty for active critical threats (e.g., Telnet/Mirai/unprotected DB)
+    if (criticalDevicesCount > 0) {
+      networkScore -= (criticalDevicesCount * 5).clamp(0, 15);
     }
 
-    // Clamp overall score between 0 and 100
-    final finalScore = score.clamp(0, 100);
+    // Hygiene penalty for excessive unidentified & untrusted devices on primary Wi-Fi
+    if (unknownUntrustedCount > 3) {
+      networkScore -= 8;
+    }
+
+    final finalScore = networkScore.clamp(0, 100);
 
     return NetworkAuditResult(
       subnet: subnet,

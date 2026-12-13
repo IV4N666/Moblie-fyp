@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import '../models/device_model.dart';
 import '../models/security_model.dart';
+import 'app_settings_service.dart';
+import 'history_service.dart';
 import 'vulnerability_db.dart';
 import 'vendor_lookup_service.dart';
 
@@ -59,6 +62,25 @@ class ScannerService {
     _isScanCancelled = true;
   }
 
+  static int _compareIps(String a, String b) {
+    final pa = a.split('.').map((s) => int.tryParse(s) ?? 0).toList();
+    final pb = b.split('.').map((s) => int.tryParse(s) ?? 0).toList();
+    for (int i = 0; i < 4 && i < pa.length && i < pb.length; i++) {
+      if (pa[i] != pb[i]) return pa[i].compareTo(pb[i]);
+    }
+    return a.compareTo(b);
+  }
+
+  static DiscoveredDevice _hydrateSavedMetadata(DiscoveredDevice device) {
+    final history = HistoryService();
+    final savedAlias = history.getCustomAlias(device.ip);
+    final savedTrust = history.isDeviceTrusted(device.ip);
+    return device.copyWith(
+      customAlias: savedAlias ?? device.customAlias,
+      isTrusted: savedTrust || device.isTrusted,
+    );
+  }
+
   /// Scans the entire /24 subnet using an async parallel worker pool
   Future<List<DiscoveredDevice>> scanSubnet({
     required String subnetPrefix,
@@ -71,8 +93,9 @@ class ScannerService {
     const int totalHosts = 254;
     int completed = 0;
 
-    // Concurrency batch size
-    const int batchSize = 25;
+    final settings = AppSettingsService();
+    final int batchSize = settings.maxParallelSockets;
+    final int timeoutMs = settings.portScanTimeoutMs;
 
     for (int batchStart = 1; batchStart <= totalHosts; batchStart += batchSize) {
       if (_isScanCancelled) {
@@ -100,14 +123,15 @@ class ScannerService {
           ip: ip,
           gatewayIp: gatewayIp,
           isLocalPhone: (ip == localIp),
+          perPortTimeoutMs: timeoutMs,
         ));
       }
 
       final results = await Future.wait(futures);
 
-      for (var device in results) {
+      for (final device in results) {
         if (device != null) {
-          discovered.add(device);
+          discovered.add(_hydrateSavedMetadata(device));
         }
       }
 
@@ -124,13 +148,16 @@ class ScannerService {
       }
     }
 
-    // Sort: Gateway first, then vulnerable devices, then by IP
+    // Sort: Gateway first, then vulnerable devices by severity, then numeric IPv4 order
     discovered.sort((a, b) {
-      if (a.category == DeviceCategory.gateway) return -1;
-      if (b.category == DeviceCategory.gateway) return 1;
+      if (a.category == DeviceCategory.gateway && b.category != DeviceCategory.gateway) return -1;
+      if (b.category == DeviceCategory.gateway && a.category != DeviceCategory.gateway) return 1;
       if (a.hasIssues && !b.hasIssues) return -1;
       if (!a.hasIssues && b.hasIssues) return 1;
-      return a.ip.compareTo(b.ip);
+      if (a.hasIssues && b.hasIssues && a.riskScoreDeduction != b.riskScoreDeduction) {
+        return b.riskScoreDeduction.compareTo(a.riskScoreDeduction);
+      }
+      return _compareIps(a.ip, b.ip);
     });
 
     return discovered;
@@ -141,6 +168,8 @@ class ScannerService {
     required String ip,
     String? mac,
     String? hostname,
+    String? customAlias,
+    bool isTrusted = false,
     DeviceCategory? category,
     String? vendor,
     String gatewayIp = '192.168.1.1',
@@ -150,39 +179,106 @@ class ScannerService {
       ip: ip,
       gatewayIp: gatewayIp,
       isLocalPhone: isLocalPhone,
-      perPortTimeoutMs: 250,
+      perPortTimeoutMs: 280,
     );
     if (probed != null) {
-      return probed.copyWith(
+      return _hydrateSavedMetadata(probed.copyWith(
         macAddress: mac,
         hostname: hostname,
+        customAlias: customAlias,
+        isTrusted: isTrusted,
         category: category,
         vendor: vendor,
-      );
+      ));
     }
-    return DiscoveredDevice(
+    return _hydrateSavedMetadata(DiscoveredDevice(
       ip: ip,
       macAddress: mac,
       hostname: hostname ?? 'Unknown Device',
+      customAlias: customAlias,
+      isTrusted: isTrusted,
       vendor: vendor ?? 'Generic Device',
       category: category ?? DeviceCategory.unknown,
       openPorts: const [],
       vulnerabilities: const [],
       responseTimeMs: 0,
-    );
+    ));
+  }
+
+  /// Non-intrusive lightweight service banner grab for technical inspection
+  static Future<String?> tryGrabBanner(Socket socket, String ip, int port) async {
+    try {
+      final completer = Completer<String?>();
+      final buffer = <int>[];
+      late StreamSubscription<List<int>> sub;
+
+      sub = socket.listen(
+        (chunk) {
+          buffer.addAll(chunk);
+          if (buffer.length >= 256 && !completer.isCompleted) {
+            completer.complete(_extractCleanBanner(port, buffer));
+          }
+        },
+        onError: (_) {
+          if (!completer.isCompleted) completer.complete(null);
+        },
+        onDone: () {
+          if (!completer.isCompleted) {
+            completer.complete(
+                buffer.isNotEmpty ? _extractCleanBanner(port, buffer) : null);
+          }
+        },
+        cancelOnError: true,
+      );
+
+      if (port == 80 || port == 8080 || port == 8888) {
+        socket.add(utf8.encode('HEAD / HTTP/1.0\r\nHost: $ip\r\nConnection: close\r\n\r\n'));
+      } else if (port == 554) {
+        socket.add(utf8.encode('OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n'));
+      }
+
+      final result = await completer.future
+          .timeout(const Duration(milliseconds: 160), onTimeout: () {
+        return buffer.isNotEmpty ? _extractCleanBanner(port, buffer) : null;
+      });
+      await sub.cancel();
+      return result;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _extractCleanBanner(int port, List<int> bytes) {
+    final raw = utf8.decode(bytes, allowMalformed: true).replaceAll('\r', '');
+    final lines = raw
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) return null;
+
+    if (port == 80 || port == 8080 || port == 8888 || port == 554) {
+      for (final l in lines) {
+        if (l.toLowerCase().startsWith('server:')) {
+          return '${lines.first} • $l';
+        }
+      }
+    }
+    final first = lines.first.replaceAll(RegExp(r'[^\x20-\x7E]'), '').trim();
+    if (first.isEmpty) return null;
+    return first.length > 64 ? '${first.substring(0, 64)}...' : first;
   }
 
   Future<DiscoveredDevice?> _probeHost({
     required String ip,
     required String gatewayIp,
     required bool isLocalPhone,
-    int perPortTimeoutMs = 120,
+    int perPortTimeoutMs = 150,
   }) async {
     final stopwatch = Stopwatch()..start();
     final List<PortInfo> openPorts = [];
     final List<SecurityVulnerability> detectedVulns = [];
 
-    // Probe common ports with quick timeouts
     await Future.wait(probePorts.map((port) async {
       try {
         final socket = await Socket.connect(
@@ -190,6 +286,11 @@ class ScannerService {
           port,
           timeout: Duration(milliseconds: perPortTimeoutMs),
         );
+
+        String? banner;
+        if (const {21, 22, 80, 554, 8080, 8888}.contains(port)) {
+          banner = await tryGrabBanner(socket, ip, port);
+        }
 
         final isSecure = (port == 443 || port == 22);
         final vuln = VulnerabilityDatabase.getVulnerabilityForPort(port);
@@ -202,6 +303,7 @@ class ScannerService {
           serviceName: _getPortServiceName(port),
           isSecure: isSecure,
           description: _getPortDescription(port),
+          banner: banner,
         ));
 
         socket.destroy();
@@ -212,12 +314,13 @@ class ScannerService {
 
     stopwatch.stop();
 
-    // If no ports open and not the local device or gateway, consider host inactive
     if (openPorts.isEmpty && !isLocalPhone && ip != gatewayIp) {
       return null;
     }
 
-    // Attempt reverse hostname resolution
+    openPorts.sort((a, b) => a.port.compareTo(b.port));
+    detectedVulns.sort((a, b) => b.penaltyPoints.compareTo(a.penaltyPoints));
+
     String hostname = 'Unknown Device';
     try {
       final hostLookup = await InternetAddress(ip).reverse().timeout(
@@ -378,7 +481,7 @@ class ScannerService {
   /// Provides the exact representative testbed home network from FYP1 Report
   /// (Figures 4.4, 4.8, 4.9, 4.10) for academic consistency during evaluations.
   static List<DiscoveredDevice> getDemoDevices(String subnetPrefix) {
-    return [
+    final raw = [
       // Device 1: Figure 4.8 - 192.168.1.1 (MAC: 70:4F:57:12:34:56) TP-Link Router
       DiscoveredDevice(
         ip: '$subnetPrefix.1',
@@ -387,18 +490,20 @@ class ScannerService {
         vendor: 'TP-Link Technologies',
         category: DeviceCategory.gateway,
         responseTimeMs: 2,
-        openPorts: [
-          const PortInfo(
+        openPorts: const [
+          PortInfo(
             port: 80,
             serviceName: 'HTTP (Unencrypted Web Interface)',
             isSecure: false,
             description: 'Standard web management interface without HTTPS.',
+            banner: 'HTTP/1.1 200 OK • Server: TP-Link HTTPD/2.4',
           ),
-          const PortInfo(
+          PortInfo(
             port: 8080,
             serviceName: 'HTTP-Alt (Secondary Web Portal)',
             isSecure: false,
             description: 'Secondary web portal or administration interface.',
+            banner: 'HTTP/1.1 401 Unauthorized • Server: uhttpd',
           ),
         ],
         vulnerabilities: _lookupVulns([80, 8080]),
@@ -412,24 +517,27 @@ class ScannerService {
         vendor: 'TP-Link Technologies',
         category: DeviceCategory.smartCamera,
         responseTimeMs: 14,
-        openPorts: [
-          const PortInfo(
+        openPorts: const [
+          PortInfo(
             port: 23,
             serviceName: 'Telnet (Unencrypted Terminal)',
             isSecure: false,
             description: 'Legacy terminal protocol sending cleartext passwords.',
+            banner: 'BusyBox v1.31.1 built-in shell (login:)',
           ),
-          const PortInfo(
+          PortInfo(
             port: 80,
             serviceName: 'HTTP (Unencrypted Web Interface)',
             isSecure: false,
             description: 'Standard web management interface without HTTPS.',
+            banner: 'HTTP/1.1 200 OK • Server: GoAhead-Webs',
           ),
-          const PortInfo(
+          PortInfo(
             port: 554,
             serviceName: 'RTSP (Camera Video Feed)',
             isSecure: false,
             description: 'Streaming video protocol commonly used by security cameras.',
+            banner: 'RTSP/1.0 200 OK • Public: OPTIONS, DESCRIBE, SETUP, PLAY',
           ),
         ],
         vulnerabilities: _lookupVulns([23, 80, 554]),
@@ -443,14 +551,15 @@ class ScannerService {
         vendor: 'Samsung Electronics',
         category: DeviceCategory.entertainment,
         responseTimeMs: 11,
-        openPorts: [
-          const PortInfo(
+        openPorts: const [
+          PortInfo(
             port: 443,
             serviceName: 'HTTPS (Encrypted Web Interface)',
             isSecure: true,
             description: 'TLS encrypted secure web server.',
+            banner: 'TLSv1.3 Encrypted Endpoint',
           ),
-          const PortInfo(
+          PortInfo(
             port: 8008,
             serviceName: 'Google Cast Service',
             isSecure: true,
@@ -469,18 +578,20 @@ class ScannerService {
         vendor: 'Huawei Technologies',
         category: DeviceCategory.iotDevice,
         responseTimeMs: 8,
-        openPorts: [
-          const PortInfo(
+        openPorts: const [
+          PortInfo(
             port: 80,
             serviceName: 'HTTP (Unencrypted Web Interface)',
             isSecure: false,
             description: 'Standard web management interface without HTTPS.',
+            banner: 'HTTP/1.1 200 OK • Server: HiLink-IoT/1.0',
           ),
-          const PortInfo(
+          PortInfo(
             port: 1883,
             serviceName: 'MQTT (IoT Messaging - No TLS)',
             isSecure: false,
             description: 'IoT telemetry broker without SSL/TLS encryption.',
+            banner: 'MQTT v3.1.1 CONNACK (Cleartext Broker)',
           ),
         ],
         vulnerabilities: _lookupVulns([80, 1883]),
@@ -494,12 +605,13 @@ class ScannerService {
         vendor: 'Belkin International',
         category: DeviceCategory.iotDevice,
         responseTimeMs: 7,
-        openPorts: [
-          const PortInfo(
+        openPorts: const [
+          PortInfo(
             port: 80,
             serviceName: 'HTTP (Unencrypted Web Interface)',
             isSecure: false,
             description: 'Standard web management interface without HTTPS.',
+            banner: 'HTTP/1.0 200 OK • Server: Unspecified, UPnP/1.0, WeMo',
           ),
         ],
         vulnerabilities: _lookupVulns([80]),
@@ -513,8 +625,8 @@ class ScannerService {
         vendor: 'Apple Inc.',
         category: DeviceCategory.phoneOrTablet,
         responseTimeMs: 1,
-        openPorts: [
-          const PortInfo(
+        openPorts: const [
+          PortInfo(
             port: 443,
             serviceName: 'HTTPS (Encrypted Web Interface)',
             isSecure: true,
@@ -530,21 +642,23 @@ class ScannerService {
         ip: '$subnetPrefix.101',
         macAddress: 'B4:2E:99:11:22:33',
         hostname: 'Home-Workstation-PC',
-        vendor: 'Generic Device',
+        vendor: 'Gigabyte / Workstation PC',
         category: DeviceCategory.computer,
         responseTimeMs: 4,
-        openPorts: [
-          const PortInfo(
+        openPorts: const [
+          PortInfo(
             port: 445,
             serviceName: 'SMB (Windows File Sharing)',
             isSecure: false,
             description: 'Local network folder and file sharing.',
+            banner: 'SMB2/3 Dialect Negotiate (Microsoft-DS)',
           ),
-          const PortInfo(
+          PortInfo(
             port: 3389,
             serviceName: 'RDP (Remote Desktop)',
             isSecure: false,
             description: 'Windows Remote Desktop protocol listening for logons.',
+            banner: 'MS-RDPBCGR Terminal Server Listener',
           ),
         ],
         vulnerabilities: _lookupVulns([445, 3389]),
@@ -558,22 +672,26 @@ class ScannerService {
         vendor: 'HP Inc.',
         category: DeviceCategory.printer,
         responseTimeMs: 9,
-        openPorts: [
-          const PortInfo(
-            port: 9100,
-            serviceName: 'RAW JetDirect (Network Printer)',
-            isSecure: false,
-            description: 'Unauthenticated direct network printing queue.',
-          ),
-          const PortInfo(
+        openPorts: const [
+          PortInfo(
             port: 80,
             serviceName: 'HTTP (Unencrypted Web Interface)',
             isSecure: false,
             description: 'Standard web management interface without HTTPS.',
+            banner: 'HTTP/1.1 200 OK • Server: HP-ChaiSOE/1.0',
+          ),
+          PortInfo(
+            port: 9100,
+            serviceName: 'RAW JetDirect (Network Printer)',
+            isSecure: false,
+            description: 'Unauthenticated direct network printing queue.',
+            banner: 'HP JetDirect PJL/RAW Spooler Ready',
           ),
         ],
         vulnerabilities: _lookupVulns([9100, 80]),
       ),
     ];
+
+    return raw.map(_hydrateSavedMetadata).toList();
   }
 }
