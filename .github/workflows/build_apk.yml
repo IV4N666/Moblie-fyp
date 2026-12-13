@@ -56,8 +56,8 @@ jobs:
       - name: Run Smoke Tests
         run: |
           set -o pipefail
-          if ! flutter test 2>&1 | tee /tmp/test.log; then
-            ERR=$(grep -E "(Error:|Exception|Failed)" /tmp/test.log | head -n 12 | tr '\n' ' ')
+          if ! flutter test --no-pub 2>&1 | tee /tmp/test.log; then
+            ERR=$(grep -iE "(error|exception|overflowed|failed)" /tmp/test.log | head -n 12 | tr '\n' ' ')
             echo "::error title=Smoke Test Failure::${ERR}"
             exit 1
           fi
@@ -69,7 +69,7 @@ jobs:
         run: |
           set -o pipefail
           if ! flutter build apk --release --no-tree-shake-icons 2>&1 | tee /tmp/apk.log; then
-            ERR=$(grep -E "(Error:|Exception|FAILURE:|What went wrong|e:|error:)" /tmp/apk.log | head -n 15 | tr '\n' ' ')
+            ERR=$(grep -iE "(error|exception|failure|went wrong)" /tmp/apk.log | head -n 15 | tr '\n' ' ')
             TAIL=$(tail -n 18 /tmp/apk.log | tr '\n' ' ')
             echo "::error title=APK Build Error::${ERR} || ${TAIL}"
             exit 1

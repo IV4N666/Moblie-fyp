@@ -336,7 +336,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   'assets/icons/app_icon.png',
                   width: 26,
                   height: 26,
+                  cacheWidth: 78,
+                  cacheHeight: 78,
                   fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => const Icon(
+                    Icons.shield_rounded,
+                    size: 20,
+                    color: primaryWarm,
+                  ),
                 ),
               ),
             ),
@@ -350,7 +357,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ],
         ),
         centerTitle: false,
-        leadingWidth: 92,
+        leadingWidth: 98,
         leading: Padding(
           padding: const EdgeInsets.only(left: 10.0),
           child: Center(
@@ -381,28 +388,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     color: isExpert ? deepMocha : const Color(0xFFD7CCC8),
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      isExpert
-                          ? Icons.terminal_rounded
-                          : Icons.home_rounded,
-                      size: 13,
-                      color: isExpert ? Colors.white : primaryWarm,
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      isExpert
-                          ? (isZh ? '专业' : 'Expert')
-                          : (isZh ? '家庭' : 'Family'),
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isExpert
+                            ? Icons.terminal_rounded
+                            : Icons.home_rounded,
+                        size: 13,
                         color: isExpert ? Colors.white : primaryWarm,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 3),
+                      Text(
+                        isExpert
+                            ? (isZh ? '专业' : 'Expert')
+                            : (isZh ? '家庭' : 'Family'),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: isExpert ? Colors.white : primaryWarm,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

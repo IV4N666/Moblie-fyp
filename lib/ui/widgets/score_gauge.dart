@@ -68,46 +68,54 @@ class ScoreGauge extends StatelessWidget {
               );
             },
           ),
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '$score',
-                style: TextStyle(
-                  fontSize: size * 0.28,
-                  fontWeight: FontWeight.w900,
-                  color: const Color(0xFF4E342E),
-                  height: 1.0,
-                  letterSpacing: -1.0,
-                ),
-              ),
-              Text(
-                isZh ? '满分 100 分' : 'out of 100',
-                style: TextStyle(
-                  fontSize: size * 0.072,
-                  fontWeight: FontWeight.w500,
-                  color: const Color(0xFF8D6E63),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: bgColor,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: color.withOpacity(0.3), width: 1.2),
-                ),
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: size * (isZh ? 0.062 : 0.07),
-                    fontWeight: FontWeight.bold,
-                    color: color,
-                    letterSpacing: 0.3,
+          Padding(
+            padding: const EdgeInsets.all(18),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '$score',
+                    style: TextStyle(
+                      fontSize: size * 0.28,
+                      fontWeight: FontWeight.w900,
+                      color: const Color(0xFF4E342E),
+                      height: 1.0,
+                      letterSpacing: -1.0,
+                    ),
                   ),
-                ),
+                  Text(
+                    isZh ? '满分 100 分' : 'out of 100',
+                    style: TextStyle(
+                      fontSize: size * 0.072,
+                      fontWeight: FontWeight.w500,
+                      color: const Color(0xFF8D6E63),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: bgColor,
+                      borderRadius: BorderRadius.circular(16),
+                      border:
+                          Border.all(color: color.withOpacity(0.3), width: 1.2),
+                    ),
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: size * (isZh ? 0.062 : 0.07),
+                        fontWeight: FontWeight.bold,
+                        color: color,
+                        letterSpacing: 0.3,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ],
       ),
