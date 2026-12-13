@@ -12,8 +12,6 @@ dependencies:
     sdk: flutter
   network_info_plus: ^5.0.1
   permission_handler: ^11.3.1
-  multicast_dns: ^0.3.2+6
-  cupertino_icons: ^1.0.8
 
 dev_dependencies:
   flutter_test:

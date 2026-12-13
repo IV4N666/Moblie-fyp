@@ -37,7 +37,6 @@ class DeviceAnomalyProfile {
     required this.featureVectorSummary,
   });
 
-  bool get isSuspicious => anomalyScore >= 0.5;
   bool get isAnomalous => anomalyScore >= 0.4;
 
   String get severityLabel {

@@ -70,6 +70,7 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
   @override
   Widget build(BuildContext context) {
     final isZh = AppSettingsService().isChinese;
+    final hasScannedHosts = _report.totalScanned > 0;
 
     return Scaffold(
       backgroundColor: backgroundWarm,
@@ -118,14 +119,18 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                 Container(
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
-                    color: _report.hasHiddenCameras
-                        ? const Color(0xFFFFEBEE)
-                        : const Color(0xFFE8F5E9),
+                    color: !hasScannedHosts
+                        ? const Color(0xFFFFF8E1)
+                        : (_report.hasHiddenCameras
+                            ? const Color(0xFFFFEBEE)
+                            : const Color(0xFFE8F5E9)),
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(
-                      color: _report.hasHiddenCameras
-                          ? const Color(0xFFFFCDD2)
-                          : const Color(0xFFC8E6C9),
+                      color: !hasScannedHosts
+                          ? const Color(0xFFF6E0B5)
+                          : (_report.hasHiddenCameras
+                              ? const Color(0xFFFFCDD2)
+                              : const Color(0xFFC8E6C9)),
                     ),
                   ),
                   child: Row(
@@ -133,18 +138,24 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
-                          color: _report.hasHiddenCameras
-                              ? Colors.red.shade100
-                              : Colors.green.shade100,
+                          color: !hasScannedHosts
+                              ? Colors.amber.shade100
+                              : (_report.hasHiddenCameras
+                                  ? Colors.red.shade100
+                                  : Colors.green.shade100),
                           shape: BoxShape.circle,
                         ),
                         child: Icon(
-                          _report.hasHiddenCameras
-                              ? Icons.videocam_rounded
-                              : Icons.verified_user_rounded,
-                          color: _report.hasHiddenCameras
-                              ? Colors.red.shade800
-                              : Colors.green.shade800,
+                          !hasScannedHosts
+                              ? Icons.wifi_find_rounded
+                              : (_report.hasHiddenCameras
+                                  ? Icons.videocam_rounded
+                                  : Icons.verified_user_rounded),
+                          color: !hasScannedHosts
+                              ? Colors.amber.shade900
+                              : (_report.hasHiddenCameras
+                                  ? Colors.red.shade800
+                                  : Colors.green.shade800),
                           size: 32,
                         ),
                       ),
@@ -154,35 +165,47 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              _report.hasHiddenCameras
+                              !hasScannedHosts
                                   ? (isZh
-                                      ? '⚠️ 检测到联网监控/摄像头服务'
-                                      : '⚠️ Camera / Video Streams Detected')
-                                  : (isZh
-                                      ? '✅ 当前 Wi-Fi 隐私状态良好'
-                                      : '✅ Wi-Fi Privacy Protected'),
+                                      ? '尚未扫描家庭/房间 Wi-Fi'
+                                      : 'Scan Wi-Fi Devices First')
+                                  : (_report.hasHiddenCameras
+                                      ? (isZh
+                                          ? '⚠️ 检测到联网监控/摄像头服务'
+                                          : '⚠️ Camera / Video Streams Detected')
+                                      : (isZh
+                                          ? '✅ 当前 Wi-Fi 隐私状态良好'
+                                          : '✅ Wi-Fi Privacy Protected')),
                               style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.bold,
-                                color: _report.hasHiddenCameras
-                                    ? Colors.red.shade900
-                                    : Colors.green.shade900,
+                                color: !hasScannedHosts
+                                    ? Colors.brown.shade900
+                                    : (_report.hasHiddenCameras
+                                        ? Colors.red.shade900
+                                        : Colors.green.shade900),
                               ),
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              _report.hasHiddenCameras
+                              !hasScannedHosts
                                   ? (isZh
-                                      ? '在当前网络中识别到 ${_report.streamCount} 处摄像头或实时视频端口，请核对是否为自家设备。'
-                                      : '${_report.streamCount} camera/video stream endpoint(s) active on this Wi-Fi. Verify you recognize each device.')
-                                  : (isZh
-                                      ? '未发现对外暴露的 RTSP、海康/大华录像机或改装微型摄像头推流端口。'
-                                      : 'Zero exposed RTSP, DVR, or MJPEG webcam feeds found on this subnet.'),
+                                      ? '当前已检测 0 台设备。请先返回首页运行一次 Wi-Fi 扫描，再执行摄像头排查。'
+                                      : '0 hosts checked so far. Return to the main screen and run a Wi-Fi scan first.')
+                                  : (_report.hasHiddenCameras
+                                      ? (isZh
+                                          ? '在当前网络中识别到 ${_report.streamCount} 处摄像头或实时视频端口，请核对是否为自家设备。'
+                                          : '${_report.streamCount} camera/video stream endpoint(s) active on this Wi-Fi. Verify you recognize each device.')
+                                      : (isZh
+                                          ? '已排查 ${_report.totalScanned} 台在线设备，未发现对外暴露的 RTSP、录像机或改装摄像头推流端口。'
+                                          : 'Checked ${_report.totalScanned} active host(s): zero exposed RTSP, DVR, or MJPEG webcam feeds found.')),
                               style: TextStyle(
                                 fontSize: 12.5,
-                                color: _report.hasHiddenCameras
-                                    ? Colors.red.shade800
-                                    : Colors.green.shade800,
+                                color: !hasScannedHosts
+                                    ? Colors.brown.shade800
+                                    : (_report.hasHiddenCameras
+                                        ? Colors.red.shade800
+                                        : Colors.green.shade800),
                               ),
                             ),
                           ],
@@ -254,7 +277,9 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                             size: 48, color: Colors.green.shade600),
                         const SizedBox(height: 12),
                         Text(
-                          isZh ? '未发现隐藏联网摄像头' : 'No Network Cameras Detected',
+                          !hasScannedHosts
+                              ? (isZh ? '等待先扫描当前 Wi-Fi 设备' : 'Waiting for Wi-Fi Device Scan')
+                              : (isZh ? '未发现隐藏联网摄像头' : 'No Network Cameras Detected'),
                           style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 16,

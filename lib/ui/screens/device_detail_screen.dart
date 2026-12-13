@@ -59,27 +59,6 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     widget.onDeviceUpdated?.call(_currentDevice);
   }
 
-  IconData _getDeviceIcon(DeviceCategory cat) {
-    switch (cat) {
-      case DeviceCategory.gateway:
-        return Icons.router_outlined;
-      case DeviceCategory.smartCamera:
-        return Icons.videocam_outlined;
-      case DeviceCategory.printer:
-        return Icons.print_outlined;
-      case DeviceCategory.computer:
-        return Icons.laptop_outlined;
-      case DeviceCategory.phoneOrTablet:
-        return Icons.smartphone_outlined;
-      case DeviceCategory.entertainment:
-        return Icons.tv_outlined;
-      case DeviceCategory.iotDevice:
-        return Icons.sensors_outlined;
-      case DeviceCategory.unknown:
-        return Icons.devices_other_outlined;
-    }
-  }
-
   Future<void> _showRenameDialog(bool isZh) async {
     final controller = TextEditingController(text: _currentDevice.displayName);
     final newName = await showDialog<String>(
@@ -329,7 +308,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                             ? const Color(0xFFFFF3E0)
                             : const Color(0xFFEAF5EE),
                         child: Icon(
-                          _getDeviceIcon(device.category),
+                          device.category.icon,
                           size: 30,
                           color: device.hasIssues
                               ? const Color(0xFFD97706)

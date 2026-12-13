@@ -273,9 +273,15 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
           children: [
             Icon(icon, size: 18, color: color),
             const SizedBox(height: 4),
-            Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: color)),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: color)),
+            ),
             const SizedBox(height: 2),
-            Text(label, style: TextStyle(fontSize: 10, color: Colors.grey.shade700)),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(label, style: TextStyle(fontSize: 10, color: Colors.grey.shade700)),
+            ),
           ],
         ),
       ),

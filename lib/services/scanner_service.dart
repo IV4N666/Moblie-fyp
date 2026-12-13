@@ -27,34 +27,84 @@ class ScannerProgress {
 }
 
 class ScannerService {
-  // Probing ports for detection and security hygiene matching Phase 1 Table 3.5 & Table 4.10
   static const List<int> probePorts = [
-    21,    // FTP (Plaintext)
-    22,    // SSH
-    23,    // Telnet (Unencrypted)
-    69,    // TFTP
-    80,    // HTTP Web
-    161,   // SNMP
-    443,   // HTTPS Secure
-    445,   // SMB File Sharing
-    554,   // RTSP Video
-    1883,  // MQTT Smart Home
-    1900,  // UPnP / SSDP
-    2323,  // Mirai IoT Telnet
-    3306,  // MySQL Database
-    3389,  // RDP Remote Desktop
-    5353,  // mDNS / ZeroConf
-    5432,  // PostgreSQL
-    5683,  // CoAP
-    5900,  // VNC
-    6379,  // Redis
-    7000,  // AirPlay
-    8008,  // Google Cast
-    8080,  // HTTP-Alt
-    8888,  // HTTP-Alt
-    9100,  // RAW Printer
-    27017, // MongoDB
+    21, 22, 23, 69, 80, 161, 443, 445, 554, 1883, 1900, 2323,
+    3306, 3389, 5353, 5432, 5683, 5900, 6379, 7000, 8008, 8080,
+    8888, 9100, 27017,
   ];
+
+  static const Map<int, String> portServiceNames = {
+    21: 'FTP (Plaintext File Transfer)',
+    22: 'SSH (Encrypted Remote Access)',
+    23: 'Telnet (Unencrypted Terminal)',
+    25: 'SMTP (Mail Transfer)',
+    53: 'DNS (Domain Name Service)',
+    69: 'TFTP (Trivial File Transfer)',
+    80: 'HTTP (Unencrypted Web Interface)',
+    110: 'POP3 (Mail Retrieval)',
+    143: 'IMAP (Mail Service)',
+    161: 'SNMP v1/v2 (Network Management)',
+    443: 'HTTPS (Encrypted Web Interface)',
+    445: 'SMB (Windows File Sharing)',
+    554: 'RTSP (Camera Video Feed)',
+    1883: 'MQTT (IoT Messaging - No TLS)',
+    1900: 'UPnP / SSDP (Plug & Play)',
+    1935: 'RTMP (Live Video Stream)',
+    2323: 'IoT Telnet (Mirai Target)',
+    3306: 'MySQL (Relational Database)',
+    3389: 'RDP (Remote Desktop)',
+    5353: 'mDNS / ZeroConf Discovery',
+    5432: 'PostgreSQL (Database Service)',
+    5683: 'CoAP (Constrained IoT Protocol)',
+    5900: 'VNC (Remote Desktop)',
+    6379: 'Redis (In-Memory Database)',
+    7000: 'AirPlay (Media Streaming)',
+    8000: 'Hikvision / HTTP Media',
+    8008: 'Google Cast Service',
+    8080: 'HTTP-Alt (Secondary Web Portal)',
+    8081: 'MJPEG (WebCam Stream)',
+    8443: 'HTTPS-Alt (Encrypted Web)',
+    8554: 'RTSP-Alt (Camera Video)',
+    8883: 'MQTTS (Encrypted IoT Broker)',
+    8888: 'HTTP-Alt (Alternate Web Port)',
+    9100: 'RAW JetDirect (Network Printer)',
+    27017: 'MongoDB (NoSQL Database)',
+    37777: 'Dahua DVR Surveillance',
+  };
+
+  static const Map<int, String> _portDescriptions = {
+    21: 'Unencrypted file transfer protocol exposing credentials.',
+    22: 'Encrypted administrative terminal shell.',
+    23: 'Legacy terminal protocol sending cleartext passwords.',
+    69: 'Trivial file transfer without authentication.',
+    80: 'Standard web management interface without HTTPS.',
+    161: 'Simple Network Management Protocol with weak community strings.',
+    443: 'TLS encrypted secure web server.',
+    445: 'Local network folder and file sharing.',
+    554: 'Streaming video protocol commonly used by security cameras.',
+    1883: 'IoT telemetry broker without SSL/TLS encryption.',
+    1900: 'UPnP service capable of automatically opening router firewall ports.',
+    2323: 'Alternate Telnet debug console frequently exploited by IoT botnets.',
+    3306: 'Direct SQL database port listening on local network.',
+    3389: 'Windows Remote Desktop protocol listening for logons.',
+    5353: 'Local service discovery broadcasting device identity metadata.',
+    5432: 'Direct PostgreSQL database connection endpoint.',
+    5683: 'Constrained Application Protocol IoT messaging service.',
+    5900: 'Graphical remote desktop without transport encryption.',
+    6379: 'In-memory database server frequently lacking authentication.',
+    7000: 'Apple AirPlay audio/video streaming receiver service.',
+    8008: 'Chromecast audio/video casting endpoint.',
+    8080: 'Secondary web portal or administration interface.',
+    8888: 'Secondary development or HTTP proxy port.',
+    9100: 'Unauthenticated direct network printing queue.',
+    27017: 'Direct NoSQL document database listening on local network.',
+  };
+
+  static String serviceNameForPort(int port) =>
+      portServiceNames[port] ?? 'Port $port';
+
+  static String shortServiceNameForPort(int port) =>
+      (portServiceNames[port] ?? 'TCP Service').split(' (').first;
 
   bool _isScanCancelled = false;
 
@@ -62,7 +112,7 @@ class ScannerService {
     _isScanCancelled = true;
   }
 
-  static int _compareIps(String a, String b) {
+  static int compareIps(String a, String b) {
     final pa = a.split('.').map((s) => int.tryParse(s) ?? 0).toList();
     final pb = b.split('.').map((s) => int.tryParse(s) ?? 0).toList();
     for (int i = 0; i < 4 && i < pa.length && i < pb.length; i++) {
@@ -81,7 +131,6 @@ class ScannerService {
     );
   }
 
-  /// Scans the entire /24 subnet using an async parallel worker pool
   Future<List<DiscoveredDevice>> scanSubnet({
     required String subnetPrefix,
     required String localIp,
@@ -94,20 +143,18 @@ class ScannerService {
     int completed = 0;
 
     final settings = AppSettingsService();
-    final int batchSize = settings.maxParallelSockets;
+    final int batchSize = settings.maxParallelSockets.clamp(5, 25);
     final int timeoutMs = settings.portScanTimeoutMs;
 
     for (int batchStart = 1; batchStart <= totalHosts; batchStart += batchSize) {
       if (_isScanCancelled) {
-        if (onProgress != null) {
-          onProgress(ScannerProgress(
-            completedHosts: completed,
-            totalHosts: totalHosts,
-            currentScanningIp: '$subnetPrefix.$completed',
-            devicesFound: discovered.length,
-            isCancelled: true,
-          ));
-        }
+        onProgress?.call(ScannerProgress(
+          completedHosts: completed,
+          totalHosts: totalHosts,
+          currentScanningIp: '$subnetPrefix.$completed',
+          devicesFound: discovered.length,
+          isCancelled: true,
+        ));
         break;
       }
 
@@ -115,19 +162,15 @@ class ScannerService {
           ? totalHosts
           : batchStart + batchSize - 1;
 
-      final futures = <Future<DiscoveredDevice?>>[];
-
-      for (int i = batchStart; i <= batchEnd; i++) {
-        final ip = '$subnetPrefix.$i';
-        futures.add(_probeHost(
-          ip: ip,
-          gatewayIp: gatewayIp,
-          isLocalPhone: (ip == localIp),
-          perPortTimeoutMs: timeoutMs,
-        ));
-      }
-
-      final results = await Future.wait(futures);
+      final results = await Future.wait([
+        for (int i = batchStart; i <= batchEnd; i++)
+          _probeHost(
+            ip: '$subnetPrefix.$i',
+            gatewayIp: gatewayIp,
+            isLocalPhone: ('$subnetPrefix.$i' == localIp),
+            perPortTimeoutMs: timeoutMs,
+          ),
+      ]);
 
       for (final device in results) {
         if (device != null) {
@@ -137,33 +180,33 @@ class ScannerService {
 
       completed += (batchEnd - batchStart + 1);
 
-      if (onProgress != null) {
-        onProgress(ScannerProgress(
-          completedHosts: completed,
-          totalHosts: totalHosts,
-          currentScanningIp: '$subnetPrefix.$batchEnd',
-          devicesFound: discovered.length,
-          isCancelled: _isScanCancelled,
-        ));
-      }
+      onProgress?.call(ScannerProgress(
+        completedHosts: completed,
+        totalHosts: totalHosts,
+        currentScanningIp: '$subnetPrefix.$batchEnd',
+        devicesFound: discovered.length,
+        isCancelled: _isScanCancelled,
+      ));
     }
 
-    // Sort: Gateway first, then vulnerable devices by severity, then numeric IPv4 order
     discovered.sort((a, b) {
-      if (a.category == DeviceCategory.gateway && b.category != DeviceCategory.gateway) return -1;
-      if (b.category == DeviceCategory.gateway && a.category != DeviceCategory.gateway) return 1;
+      if (a.category == DeviceCategory.gateway &&
+          b.category != DeviceCategory.gateway) return -1;
+      if (b.category == DeviceCategory.gateway &&
+          a.category != DeviceCategory.gateway) return 1;
       if (a.hasIssues && !b.hasIssues) return -1;
       if (!a.hasIssues && b.hasIssues) return 1;
-      if (a.hasIssues && b.hasIssues && a.riskScoreDeduction != b.riskScoreDeduction) {
+      if (a.hasIssues &&
+          b.hasIssues &&
+          a.riskScoreDeduction != b.riskScoreDeduction) {
         return b.riskScoreDeduction.compareTo(a.riskScoreDeduction);
       }
-      return _compareIps(a.ip, b.ip);
+      return compareIps(a.ip, b.ip);
     });
 
     return discovered;
   }
 
-  /// Re-checks a single host specifically (used from Device Details)
   Future<DiscoveredDevice> recheckHost({
     required String ip,
     String? mac,
@@ -205,7 +248,6 @@ class ScannerService {
     ));
   }
 
-  /// Non-intrusive lightweight service banner grab for technical inspection
   static Future<String?> tryGrabBanner(Socket socket, String ip, int port) async {
     try {
       final completer = Completer<String?>();
@@ -232,9 +274,11 @@ class ScannerService {
       );
 
       if (port == 80 || port == 8080 || port == 8888) {
-        socket.add(utf8.encode('HEAD / HTTP/1.0\r\nHost: $ip\r\nConnection: close\r\n\r\n'));
+        socket.add(utf8.encode(
+            'HEAD / HTTP/1.0\r\nHost: $ip\r\nConnection: close\r\n\r\n'));
       } else if (port == 554) {
-        socket.add(utf8.encode('OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n'));
+        socket.add(
+            utf8.encode('OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n'));
       }
 
       final result = await completer.future
@@ -279,38 +323,45 @@ class ScannerService {
     final List<PortInfo> openPorts = [];
     final List<SecurityVulnerability> detectedVulns = [];
 
-    await Future.wait(probePorts.map((port) async {
-      try {
-        final socket = await Socket.connect(
-          ip,
-          port,
-          timeout: Duration(milliseconds: perPortTimeoutMs),
-        );
+    // ponytail: 2-wave 13-port cap (~325 FDs max at 25 hosts), switch to global socket semaphore if probePorts >50
+    const int portWaveSize = 13;
+    for (int w = 0; w < probePorts.length; w += portWaveSize) {
+      final waveEnd = (w + portWaveSize > probePorts.length)
+          ? probePorts.length
+          : w + portWaveSize;
+      final wave = probePorts.sublist(w, waveEnd);
 
-        String? banner;
-        if (const {21, 22, 80, 554, 8080, 8888}.contains(port)) {
-          banner = await tryGrabBanner(socket, ip, port);
-        }
+      await Future.wait(wave.map((port) async {
+        try {
+          final socket = await Socket.connect(
+            ip,
+            port,
+            timeout: Duration(milliseconds: perPortTimeoutMs),
+          );
 
-        final isSecure = (port == 443 || port == 22);
-        final vuln = VulnerabilityDatabase.getVulnerabilityForPort(port);
-        if (vuln != null && vuln.penaltyPoints > 0) {
-          detectedVulns.add(vuln);
-        }
+          String? banner;
+          if (const {21, 22, 80, 554, 8080, 8888}.contains(port)) {
+            banner = await tryGrabBanner(socket, ip, port);
+          }
 
-        openPorts.add(PortInfo(
-          port: port,
-          serviceName: _getPortServiceName(port),
-          isSecure: isSecure,
-          description: _getPortDescription(port),
-          banner: banner,
-        ));
+          final isSecure = (port == 443 || port == 22 || port == 8443 || port == 8883);
+          final vuln = VulnerabilityDatabase.getVulnerabilityForPort(port);
+          if (vuln != null && vuln.penaltyPoints > 0) {
+            detectedVulns.add(vuln);
+          }
 
-        socket.destroy();
-      } catch (_) {
-        // Closed / unreachable
-      }
-    }));
+          openPorts.add(PortInfo(
+            port: port,
+            serviceName: serviceNameForPort(port),
+            isSecure: isSecure,
+            description: _portDescriptions[port] ?? 'Network service.',
+            banner: banner,
+          ));
+
+          socket.destroy();
+        } catch (_) {}
+      }));
+    }
 
     stopwatch.stop();
 
@@ -357,132 +408,18 @@ class ScannerService {
     );
   }
 
-  String _getPortServiceName(int port) {
-    switch (port) {
-      case 21:
-        return 'FTP (Plaintext File Transfer)';
-      case 22:
-        return 'SSH (Encrypted Remote Access)';
-      case 23:
-        return 'Telnet (Unencrypted Terminal)';
-      case 69:
-        return 'TFTP (Trivial File Transfer)';
-      case 80:
-        return 'HTTP (Unencrypted Web Interface)';
-      case 161:
-        return 'SNMP v1/v2 (Network Management)';
-      case 443:
-        return 'HTTPS (Encrypted Web Interface)';
-      case 445:
-        return 'SMB (Windows File Sharing)';
-      case 554:
-        return 'RTSP (Camera Video Feed)';
-      case 1883:
-        return 'MQTT (IoT Messaging - No TLS)';
-      case 1900:
-        return 'UPnP / SSDP (Plug & Play)';
-      case 2323:
-        return 'IoT Telnet (Mirai Target)';
-      case 3306:
-        return 'MySQL (Relational Database)';
-      case 3389:
-        return 'RDP (Remote Desktop)';
-      case 5353:
-        return 'mDNS / ZeroConf Discovery';
-      case 5432:
-        return 'PostgreSQL (Database Service)';
-      case 5683:
-        return 'CoAP (Constrained IoT Protocol)';
-      case 5900:
-        return 'VNC (Remote Desktop)';
-      case 6379:
-        return 'Redis (In-Memory Database)';
-      case 7000:
-        return 'AirPlay (Media Streaming)';
-      case 8008:
-        return 'Google Cast Service';
-      case 8080:
-        return 'HTTP-Alt (Secondary Web Portal)';
-      case 8888:
-        return 'HTTP-Alt (Alternate Web Port)';
-      case 9100:
-        return 'RAW JetDirect (Network Printer)';
-      case 27017:
-        return 'MongoDB (NoSQL Database)';
-      default:
-        return 'Port $port';
-    }
-  }
-
-  String _getPortDescription(int port) {
-    switch (port) {
-      case 21:
-        return 'Unencrypted file transfer protocol exposing credentials.';
-      case 22:
-        return 'Encrypted administrative terminal shell.';
-      case 23:
-        return 'Legacy terminal protocol sending cleartext passwords.';
-      case 69:
-        return 'Trivial file transfer without authentication.';
-      case 80:
-        return 'Standard web management interface without HTTPS.';
-      case 161:
-        return 'Simple Network Management Protocol with weak community strings.';
-      case 443:
-        return 'TLS encrypted secure web server.';
-      case 445:
-        return 'Local network folder and file sharing.';
-      case 554:
-        return 'Streaming video protocol commonly used by security cameras.';
-      case 1883:
-        return 'IoT telemetry broker without SSL/TLS encryption.';
-      case 1900:
-        return 'UPnP service capable of automatically opening router firewall ports.';
-      case 2323:
-        return 'Alternate Telnet debug console frequently exploited by IoT botnets.';
-      case 3306:
-        return 'Direct SQL database port listening on local network.';
-      case 3389:
-        return 'Windows Remote Desktop protocol listening for logons.';
-      case 5353:
-        return 'Local service discovery broadcasting device identity metadata.';
-      case 5432:
-        return 'Direct PostgreSQL database connection endpoint.';
-      case 5683:
-        return 'Constrained Application Protocol IoT messaging service.';
-      case 5900:
-        return 'Graphical remote desktop without transport encryption.';
-      case 6379:
-        return 'In-memory database server frequently lacking authentication.';
-      case 7000:
-        return 'Apple AirPlay audio/video streaming receiver service.';
-      case 8008:
-        return 'Chromecast audio/video casting endpoint.';
-      case 8080:
-        return 'Secondary web portal or administration interface.';
-      case 8888:
-        return 'Secondary development or HTTP proxy port.';
-      case 9100:
-        return 'Unauthenticated direct network printing queue.';
-      case 27017:
-        return 'Direct NoSQL document database listening on local network.';
-      default:
-        return 'Network service.';
-    }
-  }
-
   static List<SecurityVulnerability> _lookupVulns(List<int> ports) {
-    return ports
+    final list = ports
         .map((p) => VulnerabilityDatabase.getVulnerabilityForPort(p))
         .whereType<SecurityVulnerability>()
+        .where((v) => v.penaltyPoints > 0)
         .toList();
+    list.sort((a, b) => b.penaltyPoints.compareTo(a.penaltyPoints));
+    return list;
   }
 
-  /// Provides the exact representative testbed home network from FYP1 Report
-  /// (Figures 4.4, 4.8, 4.9, 4.10) for academic consistency during evaluations.
   static List<DiscoveredDevice> getDemoDevices(String subnetPrefix) {
     final raw = [
-      // Device 1: Figure 4.8 - 192.168.1.1 (MAC: 70:4F:57:12:34:56) TP-Link Router
       DiscoveredDevice(
         ip: '$subnetPrefix.1',
         macAddress: '70:4F:57:12:34:56',
@@ -508,8 +445,6 @@ class ScannerService {
         ],
         vulnerabilities: _lookupVulns([80, 8080]),
       ),
-
-      // Device 2: Figure 4.8 & 4.9 - 192.168.1.100 (MAC: 1C:61:FB:AA:BB:CC) TP-Link IP Camera
       DiscoveredDevice(
         ip: '$subnetPrefix.100',
         macAddress: '1C:61:FB:AA:BB:CC',
@@ -536,14 +471,13 @@ class ScannerService {
             port: 554,
             serviceName: 'RTSP (Camera Video Feed)',
             isSecure: false,
-            description: 'Streaming video protocol commonly used by security cameras.',
+            description:
+                'Streaming video protocol commonly used by security cameras.',
             banner: 'RTSP/1.0 200 OK • Public: OPTIONS, DESCRIBE, SETUP, PLAY',
           ),
         ],
         vulnerabilities: _lookupVulns([23, 80, 554]),
       ),
-
-      // Device 3: Figure 4.8 & 4.9 - 192.168.1.50 (MAC: C0:3F:0E:DD:EE:FF) Samsung Smart TV
       DiscoveredDevice(
         ip: '$subnetPrefix.50',
         macAddress: 'C0:3F:0E:DD:EE:FF',
@@ -569,8 +503,6 @@ class ScannerService {
         vulnerabilities: const [],
         isTrusted: true,
       ),
-
-      // Device 4: Figure 4.8 - 192.168.1.120 (MAC: 48:4C:A8:11:22:33) Huawei Smart Hub
       DiscoveredDevice(
         ip: '$subnetPrefix.120',
         macAddress: '48:4C:A8:11:22:33',
@@ -596,8 +528,6 @@ class ScannerService {
         ],
         vulnerabilities: _lookupVulns([80, 1883]),
       ),
-
-      // Device 5: Figure 4.8 - 192.168.1.75 (MAC: D8:6C:02:AA:BB:11) Belkin IoT Plug
       DiscoveredDevice(
         ip: '$subnetPrefix.75',
         macAddress: 'D8:6C:02:AA:BB:11',
@@ -616,8 +546,6 @@ class ScannerService {
         ],
         vulnerabilities: _lookupVulns([80]),
       ),
-
-      // Device 6: Figure 4.8 - 192.168.1.200 (MAC: 00:1A:A8:AA:BB:22) Apple iPhone
       DiscoveredDevice(
         ip: '$subnetPrefix.200',
         macAddress: '00:1A:A8:AA:BB:22',
@@ -636,8 +564,6 @@ class ScannerService {
         vulnerabilities: const [],
         isTrusted: true,
       ),
-
-      // Device 7: Supplementary Workstation with SMB & RDP
       DiscoveredDevice(
         ip: '$subnetPrefix.101',
         macAddress: 'B4:2E:99:11:22:33',
@@ -657,14 +583,13 @@ class ScannerService {
             port: 3389,
             serviceName: 'RDP (Remote Desktop)',
             isSecure: false,
-            description: 'Windows Remote Desktop protocol listening for logons.',
+            description:
+                'Windows Remote Desktop protocol listening for logons.',
             banner: 'MS-RDPBCGR Terminal Server Listener',
           ),
         ],
         vulnerabilities: _lookupVulns([445, 3389]),
       ),
-
-      // Device 8: Supplementary Network Printer
       DiscoveredDevice(
         ip: '$subnetPrefix.65',
         macAddress: '00:1B:A9:AA:BB:CC',

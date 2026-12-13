@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
+import 'app_settings_service.dart';
 
 class AuditHistoryEntry {
   final int score;
@@ -84,7 +84,7 @@ class HistoryService {
 
   String? getCustomAlias(String ip) => _customAliases[ip];
 
-  void toggleDeviceTrust(String ip, bool isTrusted) {
+  void setDeviceTrusted(String ip, bool isTrusted) {
     if (isTrusted) {
       _trustedIps.add(ip);
     } else {
@@ -93,12 +93,8 @@ class HistoryService {
     _saveToDisk();
   }
 
-  void setDeviceTrusted(String ip, bool isTrusted) =>
-      toggleDeviceTrust(ip, isTrusted);
-
   bool isDeviceTrusted(String ip) => _trustedIps.contains(ip);
 
-  // Persistent interactive checklist progress per (deviceIp, vulnId)
   String _stepKey(String ip, String vulnId) => '$ip|$vulnId';
 
   Set<int> getCompletedSteps(String? ip, String vulnId) {
@@ -108,8 +104,7 @@ class HistoryService {
 
   void toggleFixStep(String? ip, String vulnId, int stepIndex) {
     if (ip == null || ip.isEmpty) return;
-    final key = _stepKey(ip, vulnId);
-    final current = _completedSteps.putIfAbsent(key, () => <int>{});
+    final current = _completedSteps.putIfAbsent(_stepKey(ip, vulnId), () => <int>{});
     if (current.contains(stepIndex)) {
       current.remove(stepIndex);
     } else {
@@ -125,25 +120,9 @@ class HistoryService {
     return done != null && done.length >= totalSteps;
   }
 
-  void clearCompletedStepsForDevice(String ip) {
-    _completedSteps.removeWhere((k, _) => k.startsWith('$ip|'));
-    _saveToDisk();
-  }
-
-  File _resolveStorageFile() {
-    try {
-      final parent = Directory.systemTemp.parent;
-      final filesDir = Directory('${parent.path}${Platform.pathSeparator}files');
-      if (filesDir.existsSync()) {
-        return File('${filesDir.path}${Platform.pathSeparator}guardian_history.json');
-      }
-    } catch (_) {}
-    return File('${Directory.systemTemp.path}${Platform.pathSeparator}guardian_history.json');
-  }
-
   void _loadFromDisk() {
     try {
-      final file = _resolveStorageFile();
+      final file = resolveAppStorageFile('guardian_history.json');
       if (!file.existsSync()) return;
       final data = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
 
@@ -167,8 +146,10 @@ class HistoryService {
       _completedSteps.clear();
       steps.forEach((k, v) {
         if (v is List) {
-          _completedSteps[k] =
-              v.map((item) => int.tryParse(item.toString())).whereType<int>().toSet();
+          _completedSteps[k] = v
+              .map((item) => int.tryParse(item.toString()))
+              .whereType<int>()
+              .toSet();
         }
       });
     } catch (_) {}
@@ -176,7 +157,7 @@ class HistoryService {
 
   void _saveToDisk() {
     try {
-      final file = _resolveStorageFile();
+      final file = resolveAppStorageFile('guardian_history.json');
       final stepsJson = <String, List<int>>{};
       _completedSteps.forEach((k, v) {
         if (v.isNotEmpty) stepsJson[k] = v.toList()..sort();

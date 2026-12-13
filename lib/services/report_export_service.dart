@@ -4,6 +4,11 @@ import '../models/security_model.dart';
 import 'vulnerability_db.dart';
 
 class ReportExportService {
+  static String escapeCsvField(String s) => '"${s.replaceAll('"', '""')}"';
+
+  static String escapeMdCell(String s) =>
+      s.replaceAll('|', r'\|').replaceAll('\n', ' ');
+
   /// Generates a comprehensive, professional Markdown Network Security Audit Report
   static String generateMarkdownReport(NetworkAuditResult audit) {
     final buffer = StringBuffer();
@@ -50,7 +55,7 @@ class ReportExportService {
       final mac = device.macAddress ?? 'N/A';
       final trustedStr = device.isTrusted ? 'Yes' : 'No';
       buffer.writeln(
-          '| $counter | `${device.ip}` | `$mac` | ${device.displayName} (${device.vendor}) | $trustedStr | $devScore/100 | **${tier.displayName}** |');
+          '| $counter | `${device.ip}` | `$mac` | ${escapeMdCell(device.displayName)} (${escapeMdCell(device.vendor)}) | $trustedStr | $devScore/100 | **${tier.displayName}** |');
       counter++;
     }
     buffer.writeln();

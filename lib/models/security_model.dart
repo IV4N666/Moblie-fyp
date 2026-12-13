@@ -1,9 +1,4 @@
-enum RiskLevel {
-  low,
-  medium,
-  high,
-  critical,
-}
+enum RiskLevel { low, medium, high, critical }
 
 enum SecurityTier {
   excellent, // 90-100
@@ -14,20 +9,7 @@ enum SecurityTier {
 }
 
 extension SecurityTierExtension on SecurityTier {
-  String get displayName {
-    switch (this) {
-      case SecurityTier.excellent:
-        return 'EXCELLENT';
-      case SecurityTier.good:
-        return 'GOOD';
-      case SecurityTier.fair:
-        return 'FAIR';
-      case SecurityTier.poor:
-        return 'POOR';
-      case SecurityTier.critical:
-        return 'CRITICAL';
-    }
-  }
+  String get displayName => name.toUpperCase();
 
   String localizedName(bool isZh) {
     if (!isZh) return displayName;
@@ -86,18 +68,7 @@ extension SecurityTierExtension on SecurityTier {
 }
 
 extension RiskLevelExtension on RiskLevel {
-  String get displayName {
-    switch (this) {
-      case RiskLevel.critical:
-        return 'CRITICAL';
-      case RiskLevel.high:
-        return 'HIGH';
-      case RiskLevel.medium:
-        return 'MEDIUM';
-      case RiskLevel.low:
-        return 'LOW';
-    }
-  }
+  String get displayName => name.toUpperCase();
 
   String localizedName(bool isZh) {
     if (!isZh) return displayName;
@@ -113,18 +84,7 @@ extension RiskLevelExtension on RiskLevel {
     }
   }
 
-  int get priority {
-    switch (this) {
-      case RiskLevel.critical:
-        return 4;
-      case RiskLevel.high:
-        return 3;
-      case RiskLevel.medium:
-        return 2;
-      case RiskLevel.low:
-        return 1;
-    }
-  }
+  int get priority => index + 1;
 }
 
 class FixStep {
@@ -133,7 +93,6 @@ class FixStep {
   final String details;
   final String? actionZh;
   final String? detailsZh;
-  final bool isCompleted;
 
   const FixStep({
     required this.stepNumber,
@@ -141,29 +100,12 @@ class FixStep {
     required this.details,
     this.actionZh,
     this.detailsZh,
-    this.isCompleted = false,
   });
 
-  String localizedAction(bool isZh) => (isZh && actionZh != null) ? actionZh! : action;
-  String localizedDetails(bool isZh) => (isZh && detailsZh != null) ? detailsZh! : details;
-
-  FixStep copyWith({
-    int? stepNumber,
-    String? action,
-    String? details,
-    String? actionZh,
-    String? detailsZh,
-    bool? isCompleted,
-  }) {
-    return FixStep(
-      stepNumber: stepNumber ?? this.stepNumber,
-      action: action ?? this.action,
-      details: details ?? this.details,
-      actionZh: actionZh ?? this.actionZh,
-      detailsZh: detailsZh ?? this.detailsZh,
-      isCompleted: isCompleted ?? this.isCompleted,
-    );
-  }
+  String localizedAction(bool isZh) =>
+      (isZh && actionZh != null) ? actionZh! : action;
+  String localizedDetails(bool isZh) =>
+      (isZh && detailsZh != null) ? detailsZh! : details;
 }
 
 class SecurityVulnerability {
@@ -180,7 +122,6 @@ class SecurityVulnerability {
   final int affectedPort;
   final List<FixStep> howToFixSteps;
 
-  // Professional / Expert cybersecurity intelligence metadata
   final String cweId;
   final String owaspIotCategory;
   final double cvssScore;
@@ -209,7 +150,8 @@ class SecurityVulnerability {
     this.expertVerificationHint = '',
   });
 
-  String localizedTitle(bool isZh) => (isZh && titleZh != null) ? titleZh! : title;
+  String localizedTitle(bool isZh) =>
+      (isZh && titleZh != null) ? titleZh! : title;
 
   String localizedWhyDangerous(bool isZh) =>
       (isZh && plainChineseWhyDangerous != null)
@@ -218,51 +160,6 @@ class SecurityVulnerability {
 
   String? localizedAnalogy(bool isZh) =>
       isZh ? (familyAnalogyZh ?? familyAnalogy) : familyAnalogy;
-
-  SecurityVulnerability copyWith({
-    String? id,
-    String? title,
-    String? titleZh,
-    String? summary,
-    String? plainEnglishWhyDangerous,
-    String? plainChineseWhyDangerous,
-    String? familyAnalogy,
-    String? familyAnalogyZh,
-    RiskLevel? riskLevel,
-    int? penaltyPoints,
-    int? affectedPort,
-    List<FixStep>? howToFixSteps,
-    String? cweId,
-    String? owaspIotCategory,
-    double? cvssScore,
-    String? cvssVector,
-    String? transportProtocol,
-    String? expertVerificationHint,
-  }) {
-    return SecurityVulnerability(
-      id: id ?? this.id,
-      title: title ?? this.title,
-      titleZh: titleZh ?? this.titleZh,
-      summary: summary ?? this.summary,
-      plainEnglishWhyDangerous:
-          plainEnglishWhyDangerous ?? this.plainEnglishWhyDangerous,
-      plainChineseWhyDangerous:
-          plainChineseWhyDangerous ?? this.plainChineseWhyDangerous,
-      familyAnalogy: familyAnalogy ?? this.familyAnalogy,
-      familyAnalogyZh: familyAnalogyZh ?? this.familyAnalogyZh,
-      riskLevel: riskLevel ?? this.riskLevel,
-      penaltyPoints: penaltyPoints ?? this.penaltyPoints,
-      affectedPort: affectedPort ?? this.affectedPort,
-      howToFixSteps: howToFixSteps ?? this.howToFixSteps,
-      cweId: cweId ?? this.cweId,
-      owaspIotCategory: owaspIotCategory ?? this.owaspIotCategory,
-      cvssScore: cvssScore ?? this.cvssScore,
-      cvssVector: cvssVector ?? this.cvssVector,
-      transportProtocol: transportProtocol ?? this.transportProtocol,
-      expertVerificationHint:
-          expertVerificationHint ?? this.expertVerificationHint,
-    );
-  }
 }
 
 class NetworkAuditResult {
@@ -273,7 +170,7 @@ class NetworkAuditResult {
   final int overallScore;
   final SecurityTier tier;
   final DateTime scanTimestamp;
-  final List<dynamic> devices; // DiscoveredDevice instances
+  final List<dynamic> devices;
   final List<SecurityVulnerability> allIssues;
 
   NetworkAuditResult({
@@ -293,13 +190,10 @@ class NetworkAuditResult {
 
   int get criticalIssueCount =>
       allIssues.where((i) => i.riskLevel == RiskLevel.critical).length;
-
   int get highIssueCount =>
       allIssues.where((i) => i.riskLevel == RiskLevel.high).length;
-
   int get mediumIssueCount =>
       allIssues.where((i) => i.riskLevel == RiskLevel.medium).length;
-
   int get lowIssueCount =>
       allIssues.where((i) => i.riskLevel == RiskLevel.low).length;
 }

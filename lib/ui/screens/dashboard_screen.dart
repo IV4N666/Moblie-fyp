@@ -295,27 +295,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }).toList();
   }
 
-  IconData _getDeviceCategoryIcon(DeviceCategory cat) {
-    switch (cat) {
-      case DeviceCategory.gateway:
-        return Icons.router_outlined;
-      case DeviceCategory.smartCamera:
-        return Icons.videocam_outlined;
-      case DeviceCategory.printer:
-        return Icons.print_outlined;
-      case DeviceCategory.computer:
-        return Icons.laptop_outlined;
-      case DeviceCategory.phoneOrTablet:
-        return Icons.smartphone_outlined;
-      case DeviceCategory.entertainment:
-        return Icons.tv_outlined;
-      case DeviceCategory.iotDevice:
-        return Icons.sensors_outlined;
-      case DeviceCategory.unknown:
-        return Icons.devices_other_outlined;
-    }
-  }
-
   void _openDeviceDetail(DiscoveredDevice device) {
     Navigator.push(
       context,
@@ -1102,7 +1081,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 ? const Color(0xFFFFF3E0)
                                 : const Color(0xFFEAF5EE),
                             child: Icon(
-                              _getDeviceCategoryIcon(device.category),
+                              device.category.icon,
                               color: device.hasIssues
                                   ? const Color(0xFFD97706)
                                   : const Color(0xFF2D6A4F),

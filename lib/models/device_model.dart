@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'security_model.dart';
 
 enum DeviceCategory {
@@ -8,7 +9,28 @@ enum DeviceCategory {
   computer,
   phoneOrTablet,
   entertainment,
-  unknown
+  unknown;
+
+  IconData get icon {
+    switch (this) {
+      case DeviceCategory.gateway:
+        return Icons.router_outlined;
+      case DeviceCategory.smartCamera:
+        return Icons.videocam_outlined;
+      case DeviceCategory.printer:
+        return Icons.print_outlined;
+      case DeviceCategory.computer:
+        return Icons.laptop_outlined;
+      case DeviceCategory.phoneOrTablet:
+        return Icons.smartphone_outlined;
+      case DeviceCategory.entertainment:
+        return Icons.tv_outlined;
+      case DeviceCategory.iotDevice:
+        return Icons.sensors_outlined;
+      case DeviceCategory.unknown:
+        return Icons.devices_other_outlined;
+    }
+  }
 }
 
 class PortInfo {
@@ -25,22 +47,6 @@ class PortInfo {
     required this.description,
     this.banner,
   });
-
-  PortInfo copyWith({
-    int? port,
-    String? serviceName,
-    bool? isSecure,
-    String? description,
-    String? banner,
-  }) {
-    return PortInfo(
-      port: port ?? this.port,
-      serviceName: serviceName ?? this.serviceName,
-      isSecure: isSecure ?? this.isSecure,
-      description: description ?? this.description,
-      banner: banner ?? this.banner,
-    );
-  }
 }
 
 class DiscoveredDevice {
@@ -53,10 +59,9 @@ class DiscoveredDevice {
   final List<PortInfo> openPorts;
   final List<SecurityVulnerability> vulnerabilities;
   final int responseTimeMs;
-  final DateTime firstSeen;
   final bool isTrusted;
 
-  DiscoveredDevice({
+  const DiscoveredDevice({
     required this.ip,
     this.macAddress,
     this.hostname = 'Unknown Device',
@@ -66,9 +71,8 @@ class DiscoveredDevice {
     required this.openPorts,
     required this.vulnerabilities,
     this.responseTimeMs = 0,
-    DateTime? firstSeen,
     this.isTrusted = false,
-  }) : firstSeen = firstSeen ?? DateTime.now();
+  });
 
   bool get hasIssues => vulnerabilities.isNotEmpty;
 
@@ -81,9 +85,8 @@ class DiscoveredDevice {
     return hostname.isNotEmpty ? hostname : 'Device at $ip';
   }
 
-  int get riskScoreDeduction {
-    return vulnerabilities.fold(0, (sum, item) => sum + item.penaltyPoints);
-  }
+  int get riskScoreDeduction =>
+      vulnerabilities.fold(0, (sum, item) => sum + item.penaltyPoints);
 
   String get categoryDisplayName {
     switch (category) {
@@ -139,7 +142,6 @@ class DiscoveredDevice {
     List<PortInfo>? openPorts,
     List<SecurityVulnerability>? vulnerabilities,
     int? responseTimeMs,
-    DateTime? firstSeen,
     bool? isTrusted,
   }) {
     return DiscoveredDevice(
@@ -152,7 +154,6 @@ class DiscoveredDevice {
       openPorts: openPorts ?? List.from(this.openPorts),
       vulnerabilities: vulnerabilities ?? List.from(this.vulnerabilities),
       responseTimeMs: responseTimeMs ?? this.responseTimeMs,
-      firstSeen: firstSeen ?? this.firstSeen,
       isTrusted: isTrusted ?? this.isTrusted,
     );
   }

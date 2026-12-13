@@ -23,6 +23,7 @@ class AnomalyDetectionScreen extends StatelessWidget {
     final isExpert = settings.isExpertMode;
     final profiles = AnomalyDetectionService.analyzeNetwork(devices);
     final anomalousCount = profiles.where((p) => p.isAnomalous).length;
+    final hasDevices = devices.isNotEmpty;
 
     return Scaffold(
       appBar: AppBar(
@@ -118,16 +119,22 @@ class AnomalyDetectionScreen extends StatelessWidget {
                 children: [
                   CircleAvatar(
                     radius: 22,
-                    backgroundColor: anomalousCount > 0
-                        ? const Color(0xFFFFF3E0)
-                        : const Color(0xFFEAF5EE),
+                    backgroundColor: !hasDevices
+                        ? const Color(0xFFFFF8E1)
+                        : (anomalousCount > 0
+                            ? const Color(0xFFFFF3E0)
+                            : const Color(0xFFEAF5EE)),
                     child: Icon(
-                      anomalousCount > 0
-                          ? Icons.warning_amber_rounded
-                          : Icons.verified_user_outlined,
-                      color: anomalousCount > 0
-                          ? const Color(0xFFD97706)
-                          : const Color(0xFF2D6A4F),
+                      !hasDevices
+                          ? Icons.wifi_find_rounded
+                          : (anomalousCount > 0
+                              ? Icons.warning_amber_rounded
+                              : Icons.verified_user_outlined),
+                      color: !hasDevices
+                          ? const Color(0xFFC88A2E)
+                          : (anomalousCount > 0
+                              ? const Color(0xFFD97706)
+                              : const Color(0xFF2D6A4F)),
                       size: 24,
                     ),
                   ),
@@ -137,13 +144,17 @@ class AnomalyDetectionScreen extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          anomalousCount > 0
+                          !hasDevices
                               ? (isZh
-                                  ? '发现 $anomalousCount 台设备偏离正常行为基线'
-                                  : '$anomalousCount Device(s) Deviate From Baseline')
-                              : (isZh
-                                  ? '所有设备均符合正常家庭行为特征'
-                                  : 'All Devices Match Normal Baselines'),
+                                  ? '尚未扫描设备（已分析 0 台）'
+                                  : 'No Devices Scanned Yet (0 Checked)')
+                              : (anomalousCount > 0
+                                  ? (isZh
+                                      ? '发现 $anomalousCount 台设备偏离正常行为基线'
+                                      : '$anomalousCount Device(s) Deviate From Baseline')
+                                  : (isZh
+                                      ? '所有设备均符合正常家庭行为特征'
+                                      : 'All Devices Match Normal Baselines')),
                           style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
@@ -151,13 +162,17 @@ class AnomalyDetectionScreen extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          anomalousCount > 0
+                          !hasDevices
                               ? (isZh
-                                  ? '检测到与该类家电日常用途不符的可疑后台端口。'
-                                  : 'Unusual service ports detected that deviate from standard device roles.')
-                              : (isZh
-                                  ? '未检测到反常后台服务或木马后门特征。'
-                                  : 'No irregular communication channels or uncharacteristic open services detected.'),
+                                  ? '请先返回首页运行一次网络扫描，再查看 AI 行为基线评估。'
+                                  : 'Return to the dashboard and run a Wi-Fi scan first to evaluate device baselines.')
+                              : (anomalousCount > 0
+                                  ? (isZh
+                                      ? '检测到与该类家电日常用途不符的可疑后台端口。'
+                                      : 'Unusual service ports detected that deviate from standard device roles.')
+                                  : (isZh
+                                      ? '未检测到反常后台服务或木马后门特征。'
+                                      : 'No irregular communication channels or uncharacteristic open services detected.')),
                           style: TextStyle(
                               fontSize: 11.5, color: Colors.grey.shade600),
                         ),

@@ -109,89 +109,30 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
     return ports.toList()..sort();
   }
 
-  String _lookupServiceName(int port) {
-    switch (port) {
-      case 21:
-        return 'FTP';
-      case 22:
-        return 'SSH';
-      case 23:
-        return 'Telnet';
-      case 25:
-        return 'SMTP';
-      case 53:
-        return 'DNS';
-      case 69:
-        return 'TFTP';
-      case 80:
-        return 'HTTP';
-      case 110:
-        return 'POP3';
-      case 143:
-        return 'IMAP';
-      case 161:
-        return 'SNMP';
-      case 443:
-        return 'HTTPS';
-      case 445:
-        return 'SMB';
-      case 554:
-        return 'RTSP';
-      case 1883:
-        return 'MQTT';
-      case 1900:
-        return 'UPnP';
-      case 1935:
-        return 'RTMP';
-      case 2323:
-        return 'IoT Telnet';
-      case 3306:
-        return 'MySQL';
-      case 3389:
-        return 'RDP';
-      case 5353:
-        return 'mDNS';
-      case 5432:
-        return 'PostgreSQL';
-      case 5683:
-        return 'CoAP';
-      case 5900:
-        return 'VNC';
-      case 6379:
-        return 'Redis';
-      case 8000:
-        return 'Hikvision/HTTP';
-      case 8080:
-        return 'HTTP-Alt';
-      case 8081:
-        return 'MJPEG/WebCam';
-      case 8443:
-        return 'HTTPS-Alt';
-      case 8554:
-        return 'RTSP-Alt';
-      case 8883:
-        return 'MQTTS';
-      case 8888:
-        return 'HTTP-Proxy';
-      case 9100:
-        return 'JetDirect Print';
-      case 27017:
-        return 'MongoDB';
-      case 37777:
-        return 'Dahua DVR';
-      default:
-        return 'TCP Service';
+  static String? _normalizeTargetHost(String raw) {
+    var h = raw.trim().replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+    h = h.split('/').first.split(':').first.trim();
+    if (h.isEmpty) return null;
+    final ipv4 = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$').firstMatch(h);
+    if (ipv4 != null) {
+      for (int i = 1; i <= 4; i++) {
+        final oct = int.tryParse(ipv4.group(i)!) ?? 999;
+        if (oct < 0 || oct > 255) return null;
+      }
+      return h;
     }
+    return RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(h) ? h : null;
   }
 
   Future<void> _startScan() async {
-    final targetIp = _ipController.text.trim();
-    if (targetIp.isEmpty) {
+    final targetIp = _normalizeTargetHost(_ipController.text);
+    if (targetIp == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please specify a target IP address.')),
+        const SnackBar(content: Text('Please enter a valid IPv4 address or hostname.')),
       );
       return;
     }
+    _ipController.text = targetIp;
 
     final ports = _parsePorts(_portsController.text);
     if (ports.isEmpty) {
@@ -236,7 +177,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
 
         return CustomPortResult(
           port: port,
-          service: _lookupServiceName(port),
+          service: ScannerService.shortServiceNameForPort(port),
           isOpen: isOpen,
           latencyMs: sw.elapsedMilliseconds,
           banner: banner,

@@ -4,6 +4,7 @@ import '../../models/device_model.dart';
 import '../../models/security_model.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/network_info_service.dart';
+import '../../services/report_export_service.dart';
 import 'hidden_camera_screen.dart';
 import 'custom_port_scan_screen.dart';
 import 'ping_diagnostic_screen.dart';
@@ -57,8 +58,9 @@ class ExpertDashboardView extends StatelessWidget {
 
     for (final dev in devices) {
       final openPortsStr = dev.openPorts.map((p) => p.port).join(';');
+      final esc = ReportExportService.escapeCsvField;
       buffer.writeln(
-        '${dev.ip},"${dev.displayName}","${dev.hostname}","${dev.macAddress ?? "N/A"}","${dev.vendor}","${dev.categoryDisplayName}",${dev.isTrusted},${dev.securityScore},"$openPortsStr",-${dev.riskScoreDeduction},${dev.responseTimeMs}',
+        '${dev.ip},${esc(dev.displayName)},${esc(dev.hostname)},${esc(dev.macAddress ?? "N/A")},${esc(dev.vendor)},${esc(dev.categoryDisplayName)},${dev.isTrusted},${dev.securityScore},${esc(openPortsStr)},-${dev.riskScoreDeduction},${dev.responseTimeMs}',
       );
     }
 
@@ -140,10 +142,10 @@ class ExpertDashboardView extends StatelessWidget {
                 ],
               ),
               Slider(
-                value: workers,
-                min: 10,
-                max: 60,
-                divisions: 10,
+                value: workers.clamp(5.0, 25.0),
+                min: 5,
+                max: 25,
+                divisions: 4,
                 activeColor: primaryWarm,
                 onChanged: (v) => setModalState(() => workers = v),
               ),

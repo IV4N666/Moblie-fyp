@@ -2,9 +2,26 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 
-enum AppOperationMode {
-  normal, // Consumer / Family User-Friendly
-  expert, // Technical / Security Engineer & Advanced Diagnostics
+enum AppOperationMode { normal, expert }
+
+File resolveAppStorageFile(String filename) {
+  try {
+    final sep = Platform.pathSeparator;
+    final parent = Directory.systemTemp.parent;
+    final appFlutter = Directory('${parent.path}${sep}app_flutter');
+    if (appFlutter.existsSync()) {
+      return File('${appFlutter.path}$sep$filename');
+    }
+    final filesDir = Directory('${parent.path}${sep}files');
+    if (filesDir.existsSync()) {
+      return File('${filesDir.path}$sep$filename');
+    }
+    if (parent.path.contains('/data/')) {
+      filesDir.createSync(recursive: true);
+      return File('${filesDir.path}$sep$filename');
+    }
+  } catch (_) {}
+  return File('${Directory.systemTemp.path}${Platform.pathSeparator}$filename');
 }
 
 class AppSettingsService extends ChangeNotifier {
@@ -17,23 +34,13 @@ class AppSettingsService extends ChangeNotifier {
   AppOperationMode _mode = AppOperationMode.normal;
   bool _isChinese = false;
   int _portScanTimeoutMs = 150;
-  int _maxParallelSockets = 25;
-  bool _enableVibration = true;
+  int _maxParallelSockets = 20;
 
   AppOperationMode get mode => _mode;
   bool get isExpertMode => _mode == AppOperationMode.expert;
   bool get isChinese => _isChinese;
   int get portScanTimeoutMs => _portScanTimeoutMs;
   int get maxParallelSockets => _maxParallelSockets;
-  bool get enableVibration => _enableVibration;
-
-  void setMode(AppOperationMode newMode) {
-    if (_mode != newMode) {
-      _mode = newMode;
-      _saveToDisk();
-      notifyListeners();
-    }
-  }
 
   void toggleMode() {
     _mode = _mode == AppOperationMode.normal
@@ -49,61 +56,37 @@ class AppSettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setChinese(bool value) {
-    if (_isChinese != value) {
-      _isChinese = value;
-      _saveToDisk();
-      notifyListeners();
-    }
-  }
-
-  void updateSettings({
-    int? timeoutMs,
-    int? maxParallel,
-    bool? vibration,
-  }) {
-    if (timeoutMs != null) _portScanTimeoutMs = timeoutMs.clamp(50, 1500);
-    if (maxParallel != null) _maxParallelSockets = maxParallel.clamp(5, 64);
-    if (vibration != null) _enableVibration = vibration;
+  void updateSettings({int? timeoutMs, int? maxParallel}) {
+    if (timeoutMs != null) _portScanTimeoutMs = timeoutMs.clamp(80, 1000);
+    if (maxParallel != null) _maxParallelSockets = maxParallel.clamp(5, 25);
     _saveToDisk();
     notifyListeners();
   }
 
-  File _resolveStorageFile() {
-    try {
-      final parent = Directory.systemTemp.parent;
-      final filesDir = Directory('${parent.path}${Platform.pathSeparator}files');
-      if (filesDir.existsSync()) {
-        return File('${filesDir.path}${Platform.pathSeparator}guardian_settings.json');
-      }
-    } catch (_) {}
-    return File('${Directory.systemTemp.path}${Platform.pathSeparator}guardian_settings.json');
-  }
-
   void _loadFromDisk() {
     try {
-      final file = _resolveStorageFile();
+      final file = resolveAppStorageFile('guardian_settings.json');
       if (!file.existsSync()) return;
       final data = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
       _mode = (data['mode'] == 'expert')
           ? AppOperationMode.expert
           : AppOperationMode.normal;
       _isChinese = data['isChinese'] as bool? ?? false;
-      _portScanTimeoutMs = (data['portScanTimeoutMs'] as int? ?? 150).clamp(50, 1500);
-      _maxParallelSockets = (data['maxParallelSockets'] as int? ?? 25).clamp(5, 64);
-      _enableVibration = data['enableVibration'] as bool? ?? true;
+      _portScanTimeoutMs =
+          (data['portScanTimeoutMs'] as int? ?? 150).clamp(80, 1000);
+      _maxParallelSockets =
+          (data['maxParallelSockets'] as int? ?? 20).clamp(5, 25);
     } catch (_) {}
   }
 
   void _saveToDisk() {
     try {
-      final file = _resolveStorageFile();
+      final file = resolveAppStorageFile('guardian_settings.json');
       file.writeAsStringSync(jsonEncode({
         'mode': _mode == AppOperationMode.expert ? 'expert' : 'normal',
         'isChinese': _isChinese,
         'portScanTimeoutMs': _portScanTimeoutMs,
         'maxParallelSockets': _maxParallelSockets,
-        'enableVibration': _enableVibration,
       }));
     } catch (_) {}
   }
