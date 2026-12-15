@@ -244,19 +244,27 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      isZh
-                          ? '识别到的摄像头 (${_report.detectedCameras.length})'
-                          : 'Detected Cameras (${_report.detectedCameras.length})',
-                      style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: textDark),
+                    Flexible(
+                      child: Text(
+                        isZh
+                            ? '识别到的摄像头 (${_report.detectedCameras.length})'
+                            : 'Detected Cameras (${_report.detectedCameras.length})',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: textDark),
+                      ),
                     ),
-                    Text(
-                      'RTSP / ONVIF / DVR / MJPEG',
-                      style:
-                          TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'RTSP / ONVIF / DVR / MJPEG',
+                        textAlign: TextAlign.right,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 11.5, color: Colors.grey.shade600),
+                      ),
                     ),
                   ],
                 ),

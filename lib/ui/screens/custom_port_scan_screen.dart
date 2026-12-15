@@ -314,8 +314,12 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(isZh ? '单端口连接超时：' : 'Socket Connect Timeout:',
-                        style: const TextStyle(fontSize: 13, color: textDark)),
+                    Flexible(
+                      child: Text(isZh ? '单端口连接超时：' : 'Socket Connect Timeout:',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13, color: textDark)),
+                    ),
+                    const SizedBox(width: 8),
                     Text('${_timeoutMs.toInt()} ms',
                         style: const TextStyle(
                             fontWeight: FontWeight.bold, color: primaryWarm)),
@@ -369,10 +373,13 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Results (${openPorts.length} Open, ${closedPorts.length} Closed)',
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
+                Flexible(
+                  child: Text(
+                    'Results (${openPorts.length} Open, ${closedPorts.length} Closed)',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
+                  ),
                 ),
                 if (_isScanning)
                   const SizedBox(

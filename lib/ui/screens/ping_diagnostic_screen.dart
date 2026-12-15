@@ -279,10 +279,16 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
                                     ),
                                   ],
                                 ),
-                                Text(
-                                  s.status,
-                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    s.status,
+                                    textAlign: TextAlign.center,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                                  ),
                                 ),
+                                const SizedBox(width: 8),
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                   decoration: BoxDecoration(

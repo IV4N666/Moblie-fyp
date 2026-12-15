@@ -1017,22 +1017,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        isZh
-                            ? '家里的设备清单 (${displayDevices.length})'
-                            : 'Home Devices (${displayDevices.length})',
-                        style: const TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.bold,
-                          color: deepMocha,
+                      Flexible(
+                        child: Text(
+                          isZh
+                              ? '家里的设备清单 (${displayDevices.length})'
+                              : 'Home Devices (${displayDevices.length})',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.bold,
+                            color: deepMocha,
+                          ),
                         ),
                       ),
-                      if (_devices.isNotEmpty)
-                        Text(
-                          isZh ? '点击设备可改名或查看修复指南' : 'Tap device to manage or fix',
-                          style:
-                              const TextStyle(fontSize: 11.5, color: softBrown),
+                      if (_devices.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            isZh ? '点击设备可改名或查看修复指南' : 'Tap device to manage or fix',
+                            textAlign: TextAlign.right,
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                const TextStyle(fontSize: 11.5, color: softBrown),
+                          ),
                         ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 8),

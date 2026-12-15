@@ -504,13 +504,17 @@ class ExpertDashboardView extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              isZh
-                  ? '子网资产数据表 (${devices.length})'
-                  : 'Subnet Data Grid (${devices.length})',
-              style: const TextStyle(
-                  fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
+            Flexible(
+              child: Text(
+                isZh
+                    ? '子网资产数据表 (${devices.length})'
+                    : 'Subnet Data Grid (${devices.length})',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
+              ),
             ),
+            const SizedBox(width: 8),
             TextButton.icon(
               style: TextButton.styleFrom(
                 foregroundColor: primaryWarm,
@@ -551,23 +555,31 @@ class ExpertDashboardView extends StatelessWidget {
   }
 
   Widget _buildHudMetric(String label, String value, Color color) {
-    return Column(
-      children: [
-        Text(
-          value,
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 15,
-            color: color,
-            fontFamily: 'monospace',
+    return Expanded(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          child: Column(
+            children: [
+              Text(
+                value,
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                  color: color,
+                  fontFamily: 'monospace',
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                style: const TextStyle(color: Color(0xFFBCAAA4), fontSize: 10),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 2),
-        Text(
-          label,
-          style: const TextStyle(color: Color(0xFFBCAAA4), fontSize: 10),
-        ),
-      ],
+      ),
     );
   }
 

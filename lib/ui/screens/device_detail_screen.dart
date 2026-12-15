@@ -515,13 +515,16 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                       Icon(Icons.terminal_rounded,
                           color: Color(0xFFFFCCBC), size: 18),
                       SizedBox(width: 8),
-                      Text(
-                        'EXPERT HOST DIAGNOSTICS & FINGERPRINT',
-                        style: TextStyle(
-                          color: Color(0xFFFFCCBC),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                          letterSpacing: 0.8,
+                      Expanded(
+                        child: Text(
+                          'EXPERT HOST DIAGNOSTICS & FINGERPRINT',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Color(0xFFFFCCBC),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                            letterSpacing: 0.8,
+                          ),
                         ),
                       ),
                     ],
@@ -616,16 +619,19 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                 size: 20,
               ),
               const SizedBox(width: 8),
-              Text(
-                device.hasIssues
-                    ? (isZh
-                        ? '建议处理的家庭安全项 (${device.vulnerabilities.length})'
-                        : 'Recommended Actions (${device.vulnerabilities.length})')
-                    : (isZh ? '安全状态：非常放心' : 'Security Status: Clean'),
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
-                  color: deepMocha,
+              Expanded(
+                child: Text(
+                  device.hasIssues
+                      ? (isZh
+                          ? '建议处理的家庭安全项 (${device.vulnerabilities.length})'
+                          : 'Recommended Actions (${device.vulnerabilities.length})')
+                      : (isZh ? '安全状态：非常放心' : 'Security Status: Clean'),
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: deepMocha,
+                  ),
                 ),
               ),
             ],
