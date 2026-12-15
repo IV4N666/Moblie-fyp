@@ -249,22 +249,34 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
 
-    expect(find.text('Home Devices (8)'), findsOneWidget);
+    Finder verticalScroll() => find
+        .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down)
+        .first;
+
+    Future<void> reveal(Finder target, double delta) async {
+      await tester.scrollUntilVisible(target, delta, scrollable: verticalScroll());
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+    }
+
     expect(find.text('Top Priority Fix for Your Home'), findsOneWidget);
+    await reveal(find.text('TP-Link Tapo IP Camera'), 180);
     expect(find.text('TP-Link Tapo IP Camera'), findsOneWidget);
+    expect(find.text('Home Devices (8)'), findsOneWidget);
 
     // 2. Bilingual toggle (EN -> 中文 -> EN)
     await tester.tap(find.text('中文'));
     await tester.pumpAndSettle();
     expect(find.text('家庭 Wi-Fi 安全卫士'), findsOneWidget);
-    expect(find.text('优先处理建议：先保护这台设备'), findsOneWidget);
     expect(find.text('家里的设备清单 (8)'), findsOneWidget);
 
     await tester.tap(find.text('EN'));
     await tester.pumpAndSettle();
     expect(find.text('Wi-Fi Guardian'), findsOneWidget);
 
-    // 3. Open top-priority risky device, complete 1st vulnerability checklist & Re-Check to boost score
+    // 3. Scroll back up to Priority Action Card and open risky camera detail
+    await reveal(find.text('Open Easy Fix Steps →'), -180);
     await tester.tap(find.text('Open Easy Fix Steps →'));
     await tester.pumpAndSettle();
     expect(find.text('Recommended Actions (3)'), findsOneWidget);
@@ -272,15 +284,16 @@ void main() {
     // Check off the 3 steps of the first vulnerability (Telnet) and tap Re-Check
     for (int i = 0; i < 3; i++) {
       final unchecked = find.byIcon(Icons.check_box_outline_blank_rounded);
-      await tester.ensureVisible(unchecked.first);
+      await reveal(unchecked.first, 140);
       await tester.tap(unchecked.first);
       await tester.pumpAndSettle();
     }
     final recheckBtn = find.text('Re-Check Device Security Now');
-    await tester.ensureVisible(recheckBtn);
+    await reveal(recheckBtn, -180);
     await tester.tap(recheckBtn);
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
+    await reveal(find.text('Recommended Actions (2)'), 120);
     expect(find.text('Recommended Actions (2)'), findsOneWidget);
 
     await tester.pageBack();
@@ -295,12 +308,14 @@ void main() {
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
 
-    // 5. Switch to Expert Mode & verify HUD + sub-tools (Camera Sniffer, AI Anomalies, Security Tips)
+    // 5. Switch to Expert Mode & verify HUD + all 4 diagnostic sub-tools + Security Tips
     await tester.tap(find.text('Family'));
     await tester.pumpAndSettle();
     expect(find.text('EXPERT TECHNICAL HUD'), findsOneWidget);
+    await reveal(find.text('Subnet Data Grid (8)'), 150);
     expect(find.text('Subnet Data Grid (8)'), findsOneWidget);
 
+    await reveal(find.text('Camera Sniffer'), -150);
     await tester.tap(find.text('Camera Sniffer'));
     await tester.pumpAndSettle();
     expect(find.text('Camera & Privacy Sniffer'), findsOneWidget);

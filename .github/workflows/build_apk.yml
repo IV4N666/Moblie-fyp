@@ -57,7 +57,7 @@ jobs:
         run: |
           set -o pipefail
           if ! flutter test --no-pub 2>&1 | tee /tmp/test.log; then
-            ERR=$(grep -iE "(error|exception|overflowed|failed)" /tmp/test.log | head -n 12 | tr '\n' ' ')
+            ERR=$(grep -iE "(error|exception|overflowed|failed|expected|actual|smoke_test)" /tmp/test.log | head -n 18 | tr '\n' ' ')
             echo "::error title=Smoke Test Failure::${ERR}"
             exit 1
           fi
