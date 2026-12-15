@@ -639,11 +639,13 @@ class LanIdentityService {
         .replaceAll('&amp;', '&')
         .replaceAll('&ndash;', '-')
         .trim();
-    // Filter generic error/redirect titles
+    // Filter HTTP status error pages ("404 Not Found", "401 Unauthorized", "Index of /") & generic placeholders
     if (RegExp(
-            r'^(index of|404|403|401|301|302|error|forbidden|unauthorized|not found|redirect|welcome|login|router|web server)$',
-            caseSensitive: false)
-        .hasMatch(title)) {
+          r'^((30[1278]|40[0134]|50[023])\b|index of\b)|'
+          r'(not found|forbidden|unauthorized|bad gateway|bad request|internal server error|moved permanently)|'
+          r'^(error|redirect|redirecting\.*|welcome|login|sign in|router|web server|untitled|document)$',
+          caseSensitive: false,
+        ).hasMatch(title)) {
       return null;
     }
     return title;
