@@ -67,6 +67,10 @@ class VendorLookupService {
     '00:11:32': 'Synology Inc.',
     '24:5E:BE': 'QNAP Systems',
     '5C:AA:FD': 'Sonos Audio',
+    '30:F9:47': 'FiberHome (Unifi Router)',
+    'BC:9D:4E': 'Skyworth Digital',
+    'FA:8F:E6': 'Skyworth Digital',
+    'B8:50:D8': 'Windows Wireless PC',
   };
 
   static bool _matchesKeyword(String text, List<String> tokens) {
@@ -85,6 +89,7 @@ class VendorLookupService {
     required String hostname,
     String? vendor,
     String? macAddress,
+    int? ttl,
   }) {
     final lowerHost = '${hostname.toLowerCase()} ${(vendor ?? '').toLowerCase()}';
 
@@ -158,6 +163,15 @@ class VendorLookupService {
       return DeviceCategory.iotDevice;
     }
 
+    // TCP/IP Stack TTL heuristic: Windows NT uses default TTL=128 (65..128)
+    if (ttl != null && ttl > 64 && ttl <= 128) {
+      return DeviceCategory.computer;
+    }
+    // Zero-open-port TTL<=64 client with hidden services is typically a modern iOS/Android mobile device
+    if (ttl != null && ttl > 0 && ttl <= 64 && openPorts.isEmpty) {
+      return DeviceCategory.phoneOrTablet;
+    }
+
     return DeviceCategory.unknown;
   }
 
@@ -168,6 +182,7 @@ class VendorLookupService {
     String? macAddress,
     List<int> openPorts = const [],
     String? hintedVendor,
+    int? ttl,
   }) {
     if (hintedVendor != null && hintedVendor.trim().isNotEmpty) {
       return hintedVendor.trim();
@@ -205,8 +220,13 @@ class VendorLookupService {
     if (_matchesKeyword(lower, ['netgear', 'orbi', 'nighthawk'])) {
       return 'NETGEAR';
     }
-    if (_matchesKeyword(lower, ['ubiquiti', 'unifi', 'ubnt'])) {
+    if (_matchesKeyword(lower, ['ubiquiti', 'ubnt'])) {
       return 'Ubiquiti Networks';
+    }
+    if (_matchesKeyword(lower, ['unifi', 'fiberhome'])) {
+      return (ip == gatewayIp || ip.endsWith('.1'))
+          ? 'TM Unifi / FiberHome'
+          : 'Unifi Smart Media';
     }
     if (_matchesKeyword(lower, ['huawei', 'honor', 'hilink'])) {
       return 'Huawei Technologies';
@@ -285,6 +305,12 @@ class VendorLookupService {
     if (ip == gatewayIp || ip.endsWith('.1')) {
       return 'Router / Network Gateway';
     }
+    if (ttl != null && ttl > 64 && ttl <= 128) {
+      return 'Microsoft Windows PC';
+    }
+    if (ttl != null && ttl > 0 && ttl <= 64 && openPorts.isEmpty) {
+      return 'Privacy-Protected Mobile';
+    }
 
     return 'Wi-Fi Connected Device';
   }
@@ -297,8 +323,13 @@ class VendorLookupService {
     required bool isLocalPhone,
     required bool isGateway,
     String? model,
+    String? localPhoneName,
   }) {
-    if (isLocalPhone) return 'This Mobile Device';
+    if (isLocalPhone) {
+      return (localPhoneName != null && localPhoneName.trim().isNotEmpty)
+          ? '$localPhoneName (This Phone)'
+          : 'This Mobile Device';
+    }
     if (isGateway) {
       return (vendor != 'Router / Network Gateway' &&
               vendor != 'Wi-Fi Connected Device')
@@ -309,6 +340,12 @@ class VendorLookupService {
       return model.trim();
     }
     final lastOctet = ip.split('.').last;
+    if (vendor == 'Microsoft Windows PC') {
+      return 'Windows PC / Laptop (.$lastOctet)';
+    }
+    if (vendor == 'Privacy-Protected Mobile') {
+      return 'Phone / Private Device (.$lastOctet)';
+    }
     final hasKnownBrand = vendor != 'Wi-Fi Connected Device' &&
         vendor != 'Router / Network Gateway' &&
         vendor != 'Generic Device';

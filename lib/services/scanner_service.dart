@@ -361,6 +361,34 @@ class ScannerService {
       return multicastHints.putIfAbsent(ip, () => HostIdentityHint());
     });
 
+    // Phase 1b: Fast parallel ICMP Ping sweep on remaining quiet IPs (catches Windows Public Firewall PCs + captures TTL=128)
+    final remainingIps =
+        targetIps.where((ip) => !liveMap.containsKey(ip)).toList();
+    const int pingWaveSize = 48;
+    for (int p = 0; p < remainingIps.length && !_isScanCancelled; p += pingWaveSize) {
+      final pEnd = (p + pingWaveSize > remainingIps.length)
+          ? remainingIps.length
+          : p + pingWaveSize;
+      final wave = remainingIps.sublist(p, pEnd);
+      await Future.wait(wave.map((ip) async {
+        final ping = await LanIdentityService.probeIcmpPing(ip);
+        if (ping.alive) {
+          liveMap[ip] = _LivenessResult(
+            ip: ip,
+            isAlive: true,
+            rttMs: ping.rttMs ?? 8,
+            openWakePorts: <int>{},
+          );
+          if (ping.ttl != null) {
+            multicastHints.putIfAbsent(ip, () => HostIdentityHint()).ttl ??=
+                ping.ttl;
+          }
+        }
+      }));
+    }
+
+    final localPhoneModel = await LanIdentityService.getLocalPhoneModel();
+
     // Phase 2: Deep Security Port Audit & Multi-Protocol Naming on Confirmed Live Hosts
     final List<DiscoveredDevice> discovered = [];
     final liveList = liveMap.values.toList();
@@ -377,6 +405,7 @@ class ScannerService {
             live: live,
             gatewayIp: gatewayIp,
             isLocalPhone: live.ip == localIp,
+            localPhoneName: localPhoneModel,
             perPortTimeoutMs: auditTimeoutMs,
             multicastHint: multicastHints[live.ip],
           )));
@@ -473,13 +502,16 @@ class ScannerService {
       timeoutMs: 380,
     );
     final lastOctet = ip.split('.').last;
-    final isPlaceholderName =
-        hostname == null || hostname.contains('(.$lastOctet)');
+    final isPlaceholderName = hostname == null ||
+        hostname.contains('(.$lastOctet)') ||
+        LanIdentityService.cleanHostname(hostname) == null;
     final existingHint = HostIdentityHint()
       ..hostname = isPlaceholderName ? null : hostname
       ..macAddress = mac
       ..vendor = (vendor == 'Wi-Fi Connected Device' ||
-              vendor == 'Router / Network Gateway')
+              vendor == 'Router / Network Gateway' ||
+              vendor == 'Privacy-Protected Mobile' ||
+              vendor == 'Microsoft Windows PC')
           ? null
           : vendor;
 
@@ -571,6 +603,7 @@ class ScannerService {
     required String gatewayIp,
     required bool isLocalPhone,
     required int perPortTimeoutMs,
+    String? localPhoneName,
     HostIdentityHint? multicastHint,
   }) async {
     final ip = live.ip;
@@ -661,18 +694,30 @@ class ScannerService {
             hostname: resolvedName ?? identity.model ?? '',
             vendor: identity.vendor,
             macAddress: identity.macAddress,
+            ttl: identity.ttl,
           );
 
-    final vendor = VendorLookupService.inferVendor(
-      resolvedName ?? identity.model ?? '',
-      ip,
-      gatewayIp,
-      macAddress: identity.macAddress,
-      openPorts: openPortNums,
-      hintedVendor: identity.vendor,
-    );
+    final vendor = isLocalPhone && localPhoneName != null
+        ? localPhoneName.split(' ').first
+        : VendorLookupService.inferVendor(
+            resolvedName ?? identity.model ?? '',
+            ip,
+            gatewayIp,
+            macAddress: identity.macAddress,
+            openPorts: openPortNums,
+            hintedVendor: identity.vendor,
+            ttl: identity.ttl,
+          );
 
-    final finalHostname = resolvedName ??
+    String? decoratedResolved = resolvedName;
+    if (ip == gatewayIp &&
+        decoratedResolved != null &&
+        !decoratedResolved.toLowerCase().contains('router') &&
+        !decoratedResolved.toLowerCase().contains('gateway')) {
+      decoratedResolved = '$decoratedResolved Router';
+    }
+
+    final finalHostname = decoratedResolved ??
         VendorLookupService.smartFallbackName(
           ip: ip,
           category: category,
@@ -680,6 +725,7 @@ class ScannerService {
           isLocalPhone: isLocalPhone,
           isGateway: ip == gatewayIp,
           model: identity.model,
+          localPhoneName: localPhoneName,
         );
 
     return DiscoveredDevice(

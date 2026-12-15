@@ -198,17 +198,75 @@ void main() {
     expect(nb?.hostname, 'DESKTOP-HOME');
     expect(nb?.macAddress, 'B4:2E:99:AA:BB:CC');
 
-    // 6. HTML <title> error filtering & smart brand fallback
+    // 6. HTML <title> error filtering, JS redirect login title & smart brand/TTL fallback
     expect(LanIdentityService.extractHtmlTitle('<html><title>Archer AX73</title></html>'),
         'Archer AX73');
+    expect(LanIdentityService.extractHtmlTitle('<TITLE>Unifi Login</TITLE>'), 'Unifi');
+    expect(
+      LanIdentityService.extractHtmlRedirectPath(
+        '<script>top.location.replace("/cgi-bin/index2.asp");</script>',
+      ),
+      '/cgi-bin/index2.asp',
+    );
     expect(LanIdentityService.extractHtmlTitle('<title>404 Not Found</title>'), isNull);
     expect(LanIdentityService.extractHtmlTitle('<title>401 Unauthorized</title>'), isNull);
     expect(LanIdentityService.extractHtmlTitle('<title>Index of /</title>'), isNull);
+
+    // Reject Spotify Connect 16-hex IDs & raw UUIDs while stripping Cast UUID suffixes
+    expect(LanIdentityService.cleanHostname('f896da3be1b2525b'), isNull);
+    expect(
+      LanIdentityService.cleanHostname('4027bd7b-b31f-0ffe-cb3a-8f891d6ec9c7'),
+      isNull,
+    );
+    expect(
+      LanIdentityService.cleanHostname(
+        'unifi-TV-4027bd7bb31f0ffecb3a8f891d6ec9c7._googlecast._tcp.local',
+      ),
+      'unifi-TV',
+    );
+    final tvHint = HostIdentityHint()
+      ..friendlyName = 'f896da3be1b2525b'
+      ..explicitName = 'unifi-TV';
+    expect(tvHint.bestName, 'unifi-TV');
+
     expect(
       LanIdentityService.cleanHostname('Living Room TV._googlecast._tcp.local'),
       'Living Room TV',
     );
     expect(LanIdentityService.cleanHostname('192.168.1.55'), isNull);
+
+    // ICMP Ping TTL fingerprinting (TTL=128 -> Windows PC, TTL=64 -> Mobile/Private)
+    final winPing = LanIdentityService.parsePingOutput(
+      'Reply from 192.168.0.98: bytes=32 time=12ms TTL=128',
+    );
+    expect(winPing.alive, isTrue);
+    expect(winPing.ttl, 128);
+    expect(
+      VendorLookupService.inferCategory(
+        ip: '192.168.0.98',
+        gatewayIp: '192.168.0.1',
+        openPorts: const [],
+        hostname: '',
+        ttl: winPing.ttl,
+      ),
+      DeviceCategory.computer,
+    );
+    final winVendor = VendorLookupService.inferVendor(
+      '',
+      '192.168.0.98',
+      '192.168.0.1',
+      ttl: winPing.ttl,
+    );
+    expect(
+      VendorLookupService.smartFallbackName(
+        ip: '192.168.0.98',
+        category: DeviceCategory.computer,
+        vendor: winVendor,
+        isLocalPhone: false,
+        isGateway: false,
+      ),
+      'Windows PC / Laptop (.98)',
+    );
 
     final appleVendor = VendorLookupService.inferVendor(
       '',

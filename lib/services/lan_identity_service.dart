@@ -4,14 +4,16 @@ import 'dart:io';
 import 'dart:typed_data';
 
 class HostIdentityHint {
-  String? friendlyName;
-  String? hostname;
+  String? explicitName; // Human-set names: UPnP <friendlyName>, Cast eureka, mDNS TXT fn=, Web <title>
+  String? friendlyName; // mDNS PTR service instance name
+  String? hostname;     // Router DNS-PTR, NetBIOS, mDNS SRV, OS reverse DNS
   String? vendor;
   String? model;
   String? macAddress;
+  int? ttl;             // ICMP IP TTL (65..128 = Windows NT, <=64 = iOS/Android/Linux/macOS)
 
   String? get bestName {
-    for (final candidate in [friendlyName, hostname, model]) {
+    for (final candidate in [explicitName, friendlyName, hostname, model]) {
       final cleaned = LanIdentityService.cleanHostname(candidate);
       if (cleaned != null) return cleaned;
     }
@@ -19,11 +21,13 @@ class HostIdentityHint {
   }
 
   void mergeFrom(HostIdentityHint other) {
-    friendlyName ??= other.friendlyName;
-    hostname ??= other.hostname;
+    explicitName ??= LanIdentityService.cleanHostname(other.explicitName);
+    friendlyName ??= LanIdentityService.cleanHostname(other.friendlyName);
+    hostname ??= LanIdentityService.cleanHostname(other.hostname);
     vendor ??= other.vendor;
     model ??= other.model;
     macAddress ??= other.macAddress;
+    ttl ??= other.ttl;
   }
 }
 
@@ -65,10 +69,23 @@ class LanIdentityService {
     if (s.endsWith('.')) s = s.substring(0, s.length - 1);
     s = s.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '').trim();
 
+    // Strip trailing Chromecast / mDNS hex UUID suffix (e.g. "unifi-TV-4027bd7bb31f0ffecb3a8f891d6ec9c7" -> "unifi-TV")
+    s = s.replaceFirst(RegExp(r'-[0-9a-f]{16,36}$', caseSensitive: false), '').trim();
+
     if (s.isEmpty || s.length < 2) return null;
     // Reject bare IPv4 strings returned by reverse lookup
     if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(s)) return null;
-    if (RegExp(r'^(localhost|unknown|unknown device|generic)$',
+    // Reject raw machine hex IDs (e.g. Spotify Connect "f896da3be1b2525b") & raw UUIDs ("4027bd7b-b31f-...")
+    if (RegExp(r'^[0-9a-f]{12,36}$', caseSensitive: false).hasMatch(s)) {
+      return null;
+    }
+    if (RegExp(
+            r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+            caseSensitive: false)
+        .hasMatch(s)) {
+      return null;
+    }
+    if (RegExp(r'^(localhost|unknown|unknown device|generic|android)$',
             caseSensitive: false)
         .hasMatch(s)) {
       return null;
@@ -166,12 +183,12 @@ class LanIdentityService {
       }),
       // 4. Chromecast / Google Home / Android TV eureka_info JSON on port 8008 or HTTPS 8443
       if ((openPorts.contains(8008) || openPorts.contains(8443)) &&
-          hint.friendlyName == null)
+          hint.explicitName == null)
         _fetchEurekaName(ip, preferHttps: !openPorts.contains(8008)).then((eu) {
           if (eu != null) hint.mergeFrom(eu);
         }),
-      // 5. HTTP HTML <title> on web management ports
-      if (hint.friendlyName == null &&
+      // 5. HTTP HTML <title> (with 1-hop JS/meta login redirect support) on web management ports
+      if (hint.explicitName == null &&
           (openPorts.contains(80) ||
               openPorts.contains(8080) ||
               openPorts.contains(8888)))
@@ -181,9 +198,20 @@ class LanIdentityService {
                     ? 80
                     : (openPorts.contains(8080) ? 8080 : 8888))
             .then((title) {
-          if (title != null) hint.friendlyName ??= title;
+          if (title != null) hint.explicitName ??= cleanHostname(title);
         }),
-      // 6. OS reverse lookup fallback
+      // 6. TLS X.509 Certificate Subject CN/O on HTTPS 443 / 8443
+      if ((openPorts.contains(443) || openPorts.contains(8443)) &&
+          (hint.model == null || hint.vendor == null))
+        _fetchTlsCertInfo(ip, openPorts.contains(8443) ? 8443 : 443).then((tls) {
+          if (tls != null) hint.mergeFrom(tls);
+        }),
+      // 7. ICMP Echo Ping -> measures IP stack TTL (TTL=128 Windows PC vs TTL=64 Mobile/Linux)
+      if (hint.ttl == null)
+        probeIcmpPing(ip).then((ping) {
+          if (ping.ttl != null) hint.ttl = ping.ttl;
+        }),
+      // 8. OS reverse lookup fallback
       if (hint.bestName == null)
         InternetAddress(ip)
             .reverse()
@@ -463,7 +491,11 @@ class LanIdentityService {
             final k = kv.substring(0, eq).toLowerCase();
             final v = kv.substring(eq + 1).trim();
             if (v.isNotEmpty) {
-              if (k == 'fn' || k == 'n' || k == 'ty') hint.friendlyName ??= v;
+              if (k == 'fn' || k == 'n') {
+                hint.explicitName ??= cleanHostname(v);
+              } else if (k == 'ty') {
+                hint.friendlyName ??= cleanHostname(v);
+              }
               if (k == 'md' || k == 'model' || k == 'am') hint.model ??= v;
             }
           }
@@ -545,7 +577,7 @@ class LanIdentityService {
       return null;
     }
     return HostIdentityHint()
-      ..friendlyName = cleanHostname(friendly)
+      ..explicitName = cleanHostname(friendly)
       ..vendor = manufacturer
       ..model = modelName;
   }
@@ -672,7 +704,7 @@ class LanIdentityService {
       final mac = cleanMacAddress(map['mac_address']?.toString());
       if (name == null && mac == null) return null;
       return HostIdentityHint()
-        ..friendlyName = name
+        ..explicitName = name
         ..macAddress = mac;
     } catch (_) {
       return null;
@@ -685,17 +717,27 @@ class LanIdentityService {
     final m = RegExp(r'<title[^>]*>([^<]{2,64})</title>', caseSensitive: false)
         .firstMatch(html);
     if (m == null) return null;
-    final title = m
+    var title = m
         .group(1)!
         .replaceAll(RegExp(r'\s+'), ' ')
         .replaceAll('&amp;', '&')
         .replaceAll('&ndash;', '-')
         .trim();
+    // Strip trailing generic login/portal words when preceded by a real brand ("Unifi Login" -> "Unifi")
+    final stripped = title
+        .replaceFirst(
+          RegExp(r'\s*[-–|:]?\s*(login|sign\s*in|web\s*ui|admin|portal|management)$',
+              caseSensitive: false),
+          '',
+        )
+        .trim();
+    if (stripped.length >= 3) title = stripped;
+
     // Filter HTTP status error pages ("404 Not Found", "401 Unauthorized", "Index of /") & generic placeholders
     if (RegExp(
           r'^((30[1278]|40[0134]|50[023])\b|index of\b)|'
           r'(not found|forbidden|unauthorized|bad gateway|bad request|internal server error|moved permanently)|'
-          r'^(error|redirect|redirecting\.*|welcome|login|sign in|router|web server|untitled|document)$',
+          r'^(error|redirect|redirecting\.*|welcome|login|sign in|router|web server|untitled|document|system)$',
           caseSensitive: false,
         ).hasMatch(title)) {
       return null;
@@ -703,26 +745,168 @@ class LanIdentityService {
     return title;
   }
 
+  /// Extracts a local JS or meta-refresh login redirect path (e.g. top.location.replace("/cgi-bin/index2.asp"))
+  static String? extractHtmlRedirectPath(String html) {
+    final jsMatch = RegExp(
+      r'''location(?:\.href|\.(?:replace|assign))?\s*(?:=|\()\s*['"]([^'"]+)['"]''',
+      caseSensitive: false,
+    ).firstMatch(html);
+    final metaMatch = RegExp(
+      r'''http-equiv=['"]?refresh['"]?[^>]*url=([^'">\s]+)''',
+      caseSensitive: false,
+    ).firstMatch(html);
+    final raw = (jsMatch?.group(1) ?? metaMatch?.group(1))?.trim();
+    if (raw == null || raw.isEmpty || raw.startsWith('javascript:')) return null;
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      final uri = Uri.tryParse(raw);
+      return uri?.path;
+    }
+    return raw.startsWith('/') ? raw : '/$raw';
+  }
+
+  static Future<String?> _fetchHttpPageBody(
+      HttpClient client, Uri uri) async {
+    final req =
+        await client.getUrl(uri).timeout(const Duration(milliseconds: 320));
+    final resp = await req.close().timeout(const Duration(milliseconds: 350));
+    final bytes = <int>[];
+    await for (final chunk in resp.timeout(const Duration(milliseconds: 350))) {
+      bytes.addAll(chunk);
+      if (bytes.length > 4096) break;
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
   static Future<String?> _fetchHttpTitle(String ip, int port) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(milliseconds: 300)
+      ..connectionTimeout = const Duration(milliseconds: 320)
       ..badCertificateCallback = (_, __, ___) => true;
     try {
-      final req = await client
-          .getUrl(Uri.parse('http://$ip:$port/'))
-          .timeout(const Duration(milliseconds: 300));
-      final resp = await req.close().timeout(const Duration(milliseconds: 350));
-      final bytes = <int>[];
-      await for (final chunk in resp.timeout(const Duration(milliseconds: 350))) {
-        bytes.addAll(chunk);
-        if (bytes.length > 4096) break;
+      final html =
+          await _fetchHttpPageBody(client, Uri.parse('http://$ip:$port/'));
+      if (html == null) return null;
+      final direct = extractHtmlTitle(html);
+      if (direct != null) return direct;
+
+      // Follow 1 local JS/meta redirect hop (common on FiberHome/Unifi/ZTE/TP-Link routers)
+      final nextPath = extractHtmlRedirectPath(html);
+      if (nextPath != null && nextPath != '/') {
+        final html2 = await _fetchHttpPageBody(
+            client, Uri.parse('http://$ip:$port$nextPath'));
+        if (html2 != null) return extractHtmlTitle(html2);
       }
-      return extractHtmlTitle(utf8.decode(bytes, allowMalformed: true));
+      return null;
     } catch (_) {
       return null;
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// Extracts device model/vendor from X.509 TLS certificate subject on :443 / :8443
+  static Future<HostIdentityHint?> _fetchTlsCertInfo(String ip, int port) async {
+    SecureSocket? sock;
+    try {
+      sock = await SecureSocket.connect(
+        ip,
+        port,
+        timeout: const Duration(milliseconds: 340),
+        onBadCertificate: (_) => true,
+      );
+      final subject = sock.peerCertificate?.subject ?? '';
+      if (subject.isEmpty) return null;
+      final cn = RegExp(r'CN=([^/,]+)').firstMatch(subject)?.group(1)?.trim();
+      final org = RegExp(r'O=([^/,]+)').firstMatch(subject)?.group(1)?.trim();
+      String? validModel;
+      if (cn != null &&
+          !cn.startsWith('*') &&
+          cleanHostname(cn) != null &&
+          !RegExp(r'^(ca|root|cast|mediacert|localhost)$', caseSensitive: false)
+              .hasMatch(cn)) {
+        validModel = cn.length > 34 ? cn.substring(0, 34).trim() : cn;
+      }
+      String? validOrg;
+      if (org != null &&
+          org.length >= 2 &&
+          !RegExp(r'^(Widevine|Google Inc|Internet Widgits)',
+                  caseSensitive: false)
+              .hasMatch(org)) {
+        validOrg = org;
+      }
+      if (validModel == null && validOrg == null) return null;
+      return HostIdentityHint()
+        ..model = validModel
+        ..vendor = validOrg;
+    } catch (_) {
+      return null;
+    } finally {
+      sock?.destroy();
+    }
+  }
+
+  /// Parses ICMP ping stdout for liveness, IP stack TTL (128=Windows, 64=Mobile/Linux), and RTT
+  static ({bool alive, int? ttl, int? rttMs}) parsePingOutput(String stdout) {
+    final ttlMatch =
+        RegExp(r'ttl[=:]\s*(\d+)', caseSensitive: false).firstMatch(stdout);
+    if (ttlMatch == null) return (alive: false, ttl: null, rttMs: null);
+    final ttl = int.tryParse(ttlMatch.group(1)!);
+    final timeMatch = RegExp(r'time[=<]\s*([\d.]+)', caseSensitive: false)
+        .firstMatch(stdout);
+    final rtt = timeMatch != null
+        ? (double.tryParse(timeMatch.group(1)!)?.round() ?? 1)
+        : 1;
+    return (alive: true, ttl: ttl, rttMs: rtt < 1 ? 1 : rtt);
+  }
+
+  static Future<({bool alive, int? ttl, int? rttMs})> probeIcmpPing(
+    String ip,
+  ) async {
+    try {
+      final args = Platform.isWindows
+          ? ['-n', '1', '-w', '350', ip]
+          : ['-c', '1', '-W', '1', ip];
+      final res = await Process.run('ping', args)
+          .timeout(const Duration(milliseconds: 1150));
+      return parsePingOutput(res.stdout.toString());
+    } catch (_) {
+      return (alive: false, ttl: null, rttMs: null);
+    }
+  }
+
+  static String? _cachedLocalPhoneModel;
+  static bool _checkedLocalPhoneModel = false;
+
+  /// Reads non-sensitive Android device marketing/model name via `getprop` (no permissions needed)
+  static Future<String?> getLocalPhoneModel() async {
+    if (_checkedLocalPhoneModel) return _cachedLocalPhoneModel;
+    _checkedLocalPhoneModel = true;
+    if (!Platform.isAndroid) return null;
+    try {
+      Future<String> prop(String key) async {
+        final r = await Process.run('getprop', [key])
+            .timeout(const Duration(milliseconds: 180));
+        return r.stdout.toString().trim();
+      }
+
+      final market = await prop('ro.product.marketname');
+      if (market.isNotEmpty) {
+        _cachedLocalPhoneModel = market;
+        return market;
+      }
+      final brand = await prop('ro.product.brand');
+      final model = await prop('ro.product.model');
+      if (model.isNotEmpty) {
+        final capBrand = brand.isNotEmpty
+            ? '${brand[0].toUpperCase()}${brand.substring(1)}'
+            : '';
+        _cachedLocalPhoneModel =
+            model.toLowerCase().startsWith(brand.toLowerCase()) ||
+                    capBrand.isEmpty
+                ? model
+                : '$capBrand $model';
+      }
+    } catch (_) {}
+    return _cachedLocalPhoneModel;
   }
 
   static Future<void> readArpNeighbors(

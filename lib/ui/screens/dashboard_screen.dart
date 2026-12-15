@@ -309,6 +309,102 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  Future<void> _quickRenameDevice(DiscoveredDevice device, bool isZh) async {
+    final controller = TextEditingController(
+      text: device.customAlias ??
+          (device.hostname.contains('(.') ? '' : device.displayName),
+    );
+    final suggestions = isZh
+        ? const ['我的手机', '家人的手机', '书房电脑', '客厅电视', '智能插座']
+        : const ["My Phone", "Family Phone", "Work Laptop", "Living Room TV", "Smart Plug"];
+
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          isZh ? '给设备起个好记的名字' : 'Label This Home Device',
+          style: const TextStyle(
+              fontSize: 16, fontWeight: FontWeight.bold, color: deepMocha),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              isZh
+                  ? '苹果/安卓新系统默认开启“Wi-Fi 隐私保护”隐藏真名（${device.ip}），给它加个备注后每次扫描都会自动记住：'
+                  : 'Modern phones & PCs hide their hostname on Wi-Fi for privacy (${device.ip}). Add a label once and Wi-Fi Guardian will remember it:',
+              style: TextStyle(
+                  fontSize: 12, color: Colors.grey.shade700, height: 1.35),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: InputDecoration(
+                hintText: isZh ? '例如：妈妈的手机 / 书房电脑' : "e.g. Mom's iPhone / Study PC",
+                hintStyle:
+                    const TextStyle(fontSize: 13, color: Color(0xFFA1887F)),
+                filled: true,
+                fillColor: warmCream,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: suggestions
+                  .map(
+                    (label) => ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      backgroundColor: warmCream,
+                      side: BorderSide.none,
+                      label: Text(label,
+                          style: const TextStyle(
+                              fontSize: 11, color: primaryWarm)),
+                      onPressed: () => controller.text = label,
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(isZh ? '取消' : 'Cancel',
+                style: const TextStyle(color: softBrown)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryWarm,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: Text(isZh ? '保存备注' : 'Save Label',
+                style: const TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (newName != null) {
+      _historyService.setCustomAlias(device.ip, newName);
+      _handleDeviceUpdated(
+        newName.isEmpty
+            ? device.copyWith(clearCustomAlias: true)
+            : device.copyWith(customAlias: newName),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isZh = _settingsService.isChinese;
@@ -321,45 +417,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 4,
+        titleSpacing: 2,
         title: Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
             Container(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(7),
                 border: Border.all(color: const Color(0xFFD7CCC8), width: 0.8),
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(7.2),
+                borderRadius: BorderRadius.circular(6.2),
                 child: Image.asset(
                   'assets/icons/app_icon.png',
-                  width: 26,
-                  height: 26,
-                  cacheWidth: 78,
-                  cacheHeight: 78,
+                  width: 22,
+                  height: 22,
+                  cacheWidth: 66,
+                  cacheHeight: 66,
                   fit: BoxFit.cover,
                   errorBuilder: (_, __, ___) => const Icon(
                     Icons.shield_rounded,
-                    size: 20,
+                    size: 18,
                     color: primaryWarm,
                   ),
                 ),
               ),
             ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                isZh ? '家庭 Wi-Fi 安全卫士' : 'Wi-Fi Guardian',
-                overflow: TextOverflow.ellipsis,
+            const SizedBox(width: 6),
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  isZh ? '家庭 Wi-Fi 安全卫士' : 'Wi-Fi Guardian',
+                  style: const TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
               ),
             ),
           ],
         ),
         centerTitle: false,
-        leadingWidth: 98,
+        leadingWidth: 78,
         leading: Padding(
-          padding: const EdgeInsets.only(left: 10.0),
+          padding: const EdgeInsets.only(left: 8.0),
           child: Center(
             child: InkWell(
               onTap: () {
@@ -445,10 +547,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           // Presentation Demo Mode toggle
           IconButton(
             visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
             icon: Icon(
               _isDemoMode ? Icons.school : Icons.school_outlined,
               color: _isDemoMode ? const Color(0xFFC88A2E) : softBrown,
-              size: 21,
+              size: 20,
             ),
             tooltip: _isDemoMode
                 ? (isZh ? '演示模式已开启' : 'Presentation Mode Active')
@@ -475,14 +579,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
           if (_hasCompletedScan)
             IconButton(
               visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.description_outlined, size: 21),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              icon: const Icon(Icons.description_outlined, size: 20),
               tooltip: isZh ? '导出体检报告' : 'Export Audit Report',
               color: softBrown,
               onPressed: _exportAuditReport,
             ),
           IconButton(
             visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.lightbulb_outline, size: 21),
+            padding: const EdgeInsets.only(left: 4, right: 8),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            icon: const Icon(Icons.lightbulb_outline, size: 20),
             tooltip: isZh ? '家庭防黑小贴士' : 'Home Security Tips',
             color: softBrown,
             onPressed: () {
@@ -1141,7 +1249,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             ],
                           ),
                           subtitle: Text(
-                            '${device.ip} • ${device.categoryLocalizedName(isZh)}',
+                            (device.vendor != 'Wi-Fi Connected Device' &&
+                                    device.vendor != 'Router / Network Gateway')
+                                ? '${device.ip} • ${device.categoryLocalizedName(isZh)} • ${device.vendor}'
+                                : '${device.ip} • ${device.categoryLocalizedName(isZh)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                                 fontSize: 11.5, color: Colors.grey.shade700),
                           ),
@@ -1166,8 +1279,50 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     ),
                                   ),
                                 )
-                              : const Icon(Icons.check_circle_outline,
-                                  color: Color(0xFF2D6A4F), size: 20),
+                              : Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (device.customAlias == null &&
+                                        device.hostname.contains('(.'))
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(8),
+                                        onTap: () =>
+                                            _quickRenameDevice(device, isZh),
+                                        child: Container(
+                                          margin:
+                                              const EdgeInsets.only(right: 6),
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 7, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: warmCream,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            border: Border.all(
+                                                color:
+                                                    const Color(0xFFD7CCC8)),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const Icon(Icons.edit_outlined,
+                                                  size: 11, color: primaryWarm),
+                                              const SizedBox(width: 3),
+                                              Text(
+                                                isZh ? '备注' : 'Label',
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: primaryWarm,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    const Icon(Icons.check_circle_outline,
+                                        color: Color(0xFF2D6A4F), size: 20),
+                                  ],
+                                ),
                           onTap: () => _openDeviceDetail(device),
                         ),
                       );
