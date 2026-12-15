@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'scanner_service.dart';
 
 class PingSample {
   final int sequence;
@@ -128,15 +129,14 @@ class PingDiagnosticService {
       );
     } catch (e) {
       sw.stop();
-      // If port is closed, check if connection was actively rejected (which still proves host is alive)
-      final err = e.toString();
-      final isRst = err.contains('refused') || err.contains('reset');
-      if (isRst && sw.elapsedMilliseconds < timeoutMs) {
+      // Active TCP RST (ECONNREFUSED / ECONNRESET) proves host is alive even on a closed port
+      if (ScannerService.isAliveFromSocketError(e) &&
+          sw.elapsedMilliseconds < timeoutMs) {
         return PingSample(
           sequence: sequence,
           latencyMs: max(1, sw.elapsedMilliseconds),
           isSuccess: true,
-          status: 'Host Responded RST (${sw.elapsedMilliseconds} ms)',
+          status: 'Host Responded RST (${max(1, sw.elapsedMilliseconds)} ms)',
           timestamp: DateTime.now(),
         );
       }

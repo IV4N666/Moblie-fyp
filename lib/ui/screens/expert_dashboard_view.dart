@@ -188,6 +188,7 @@ class ExpertDashboardView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final settings = AppSettingsService();
+    final isZh = settings.isChinese;
     final totalRisky = devices.where((d) => d.hasIssues).length;
     final totalSafe = devices.length - totalRisky;
     final avgLatency = devices.isNotEmpty
@@ -218,21 +219,27 @@ class ExpertDashboardView extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.terminal_rounded,
-                          color: Color(0xFFFFCCBC), size: 20),
-                      SizedBox(width: 8),
-                      Text(
-                        'EXPERT TECHNICAL HUD',
-                        style: TextStyle(
-                          color: Color(0xFFFFCCBC),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                          letterSpacing: 1.1,
+                  Flexible(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.terminal_rounded,
+                            color: Color(0xFFFFCCBC), size: 20),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            isZh ? '专业技术诊断面板 (HUD)' : 'EXPERT TECHNICAL HUD',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xFFFFCCBC),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              letterSpacing: 1.1,
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                   Row(
                     children: [
@@ -343,10 +350,10 @@ class ExpertDashboardView extends StatelessWidget {
                           : const Icon(Icons.radar_rounded, size: 17),
                       label: Text(
                         isScanning
-                            ? 'Sweeping /24 Subnet...'
+                            ? (isZh ? '正在扫描 /24 子网...' : 'Sweeping /24 Subnet...')
                             : (isDemoMode
-                                ? 'Run Demo Testbed Sweep'
-                                : 'Execute /24 Subnet Sweep'),
+                                ? (isZh ? '运行靶场演示扫描' : 'Run Demo Testbed Sweep')
+                                : (isZh ? '执行 /24 全子网扫描' : 'Execute /24 Subnet Sweep')),
                         style: const TextStyle(
                             fontSize: 12.5, fontWeight: FontWeight.bold),
                       ),
@@ -400,9 +407,9 @@ class ExpertDashboardView extends StatelessWidget {
         const SizedBox(height: 16),
 
         // Expert Tools Row
-        const Text(
-          'Advanced Diagnostic & Inspection Suite',
-          style: TextStyle(
+        Text(
+          isZh ? '高级网络诊断与协议检测套件' : 'Advanced Diagnostic & Inspection Suite',
+          style: const TextStyle(
               fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
         ),
         const SizedBox(height: 10),
@@ -413,7 +420,7 @@ class ExpertDashboardView extends StatelessWidget {
               child: _buildToolButton(
                 context,
                 icon: Icons.videocam_rounded,
-                title: 'Camera Sniffer',
+                title: isZh ? '摄像头嗅探' : 'Camera Sniffer',
                 subtitle: 'RTSP / Hikvision / Dahua',
                 color: Colors.red.shade700,
                 onTap: () => Navigator.push(
@@ -432,15 +439,16 @@ class ExpertDashboardView extends StatelessWidget {
               child: _buildToolButton(
                 context,
                 icon: Icons.manage_search_rounded,
-                title: 'Port & Banner',
+                title: isZh ? '端口与指纹' : 'Port & Banner',
                 subtitle: 'Custom TCP Probe',
                 color: Colors.blue.shade700,
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => CustomPortScanScreen(
-                      initialIp:
-                          devices.isNotEmpty ? devices.first.ip : '192.168.1.1',
+                      initialIp: devices.isNotEmpty
+                          ? devices.first.ip
+                          : (networkContext?.gatewayIp ?? '192.168.1.1'),
                     ),
                   ),
                 ),
@@ -457,7 +465,7 @@ class ExpertDashboardView extends StatelessWidget {
               child: _buildToolButton(
                 context,
                 icon: Icons.network_ping_rounded,
-                title: 'Ping & Jitter',
+                title: isZh ? '延迟与抖动' : 'Ping & Jitter',
                 subtitle: 'RFC 3550 Latency',
                 color: Colors.purple.shade700,
                 onTap: () => Navigator.push(
@@ -476,7 +484,7 @@ class ExpertDashboardView extends StatelessWidget {
               child: _buildToolButton(
                 context,
                 icon: Icons.psychology_rounded,
-                title: 'AI Anomalies',
+                title: isZh ? 'AI 行为基线' : 'AI Anomalies',
                 subtitle: 'Baseline Vectors',
                 color: Colors.amber.shade900,
                 onTap: () => Navigator.push(
@@ -497,7 +505,9 @@ class ExpertDashboardView extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
-              'Subnet Data Grid (${devices.length})',
+              isZh
+                  ? '子网资产数据表 (${devices.length})'
+                  : 'Subnet Data Grid (${devices.length})',
               style: const TextStyle(
                   fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
             ),
@@ -509,8 +519,8 @@ class ExpertDashboardView extends StatelessWidget {
                     borderRadius: BorderRadius.circular(10)),
               ),
               icon: const Icon(Icons.download_rounded, size: 16),
-              label: const Text('Export CSV',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              label: Text(isZh ? '导出 CSV' : 'Export CSV',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
               onPressed: () => _exportSubnetCsv(context),
             ),
           ],
@@ -675,13 +685,16 @@ class ExpertDashboardView extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      Text(
-                        dev.ip,
-                        style: const TextStyle(
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                          color: textDark,
+                      Flexible(
+                        child: Text(
+                          dev.ip,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                            color: textDark,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),

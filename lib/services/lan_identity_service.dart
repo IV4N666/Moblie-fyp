@@ -76,9 +76,55 @@ class LanIdentityService {
     return s;
   }
 
+  /// Normalizes a 6-byte hardware MAC address and rejects privacy zeroed/broadcast placeholders
+  static String? cleanMacAddress(String? raw) {
+    if (raw == null) return null;
+    final norm = raw.trim().toUpperCase().replaceAll('-', ':');
+    if (!RegExp(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$').hasMatch(norm)) return null;
+    if (norm == '00:00:00:00:00:00' || norm == 'FF:FF:FF:FF:FF:FF') return null;
+    return norm;
+  }
+
+  /// Binds a UDP socket explicitly to [localIp] so multicast/broadcast egresses via Wi-Fi (not 4G/VPN)
+  static Future<RawDatagramSocket> bindLanUdpSocket(
+    String? localIp, {
+    int port = 0,
+    bool reuseAddress = false,
+  }) async {
+    if (localIp != null && localIp.isNotEmpty) {
+      try {
+        return await RawDatagramSocket.bind(
+          InternetAddress(localIp),
+          port,
+          reuseAddress: reuseAddress,
+        );
+      } catch (_) {}
+    }
+    return RawDatagramSocket.bind(
+      InternetAddress.anyIPv4,
+      port,
+      reuseAddress: reuseAddress,
+    );
+  }
+
+  static Future<NetworkInterface?> _findInterfaceForIp(String? localIp) async {
+    if (localIp == null || localIp.isEmpty) return null;
+    try {
+      final list = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final iface in list) {
+        if (iface.addresses.any((a) => a.address == localIp)) return iface;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// Phase 0 passive/multicast sweep (~900ms): discovers SSDP/UPnP, mDNS, and ARP neighbors
   static Future<Map<String, HostIdentityHint>> discoverMulticastAndNeighbors({
     required String subnetPrefix,
+    String? localIp,
   }) async {
     final Map<String, HostIdentityHint> map = {};
 
@@ -86,8 +132,8 @@ class LanIdentityService {
         map.putIfAbsent(ip, () => HostIdentityHint());
 
     await Future.wait([
-      _discoverSsdp(subnetPrefix, ensure),
-      _discoverMdnsMulticast(subnetPrefix, ensure),
+      _discoverSsdp(subnetPrefix, localIp, ensure),
+      _discoverMdnsMulticast(subnetPrefix, localIp, ensure),
       readArpNeighbors(subnetPrefix, ensure),
     ]);
 
@@ -118,9 +164,10 @@ class LanIdentityService {
       queryNetBios(ip).then((nb) {
         if (nb != null) hint.mergeFrom(nb);
       }),
-      // 4. Chromecast / Google Home / Android TV eureka_info JSON on port 8008
-      if (openPorts.contains(8008) && hint.friendlyName == null)
-        _fetchEurekaName(ip).then((eu) {
+      // 4. Chromecast / Google Home / Android TV eureka_info JSON on port 8008 or HTTPS 8443
+      if ((openPorts.contains(8008) || openPorts.contains(8443)) &&
+          hint.friendlyName == null)
+        _fetchEurekaName(ip, preferHttps: !openPorts.contains(8008)).then((eu) {
           if (eu != null) hint.mergeFrom(eu);
         }),
       // 5. HTTP HTML <title> on web management ports
@@ -298,6 +345,7 @@ class LanIdentityService {
 
   static Future<void> _discoverMdnsMulticast(
     String subnetPrefix,
+    String? localIp,
     HostIdentityHint Function(String ip) ensure,
   ) async {
     RawDatagramSocket? querySock;
@@ -325,23 +373,20 @@ class LanIdentityService {
     }
 
     try {
-      querySock = await RawDatagramSocket.bind(
-        InternetAddress.anyIPv4,
-        0,
-        reuseAddress: true,
-      );
+      querySock = await bindLanUdpSocket(localIp, reuseAddress: true);
       querySock.listen((event) {
         if (event == RawSocketEvent.read) handleDatagram(querySock?.receive());
       });
 
-      // Also listen on multicast :5353 when OS allows shared port binding (catches QM announcements)
+      // Also listen on multicast :5353 on the Wi-Fi interface when OS allows shared port binding
       try {
+        final wifiIface = await _findInterfaceForIp(localIp);
         mcastSock = await RawDatagramSocket.bind(
           InternetAddress.anyIPv4,
           5353,
           reuseAddress: true,
         );
-        mcastSock.joinMulticast(mcast);
+        mcastSock.joinMulticast(mcast, wifiIface);
         mcastSock.listen((event) {
           if (event == RawSocketEvent.read) handleDatagram(mcastSock?.receive());
         });
@@ -433,13 +478,14 @@ class LanIdentityService {
 
   static Future<void> _discoverSsdp(
     String subnetPrefix,
+    String? localIp,
     HostIdentityHint Function(String ip) ensure,
   ) async {
     RawDatagramSocket? sock;
     final xmlLocations = <String, String>{};
 
     try {
-      sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      sock = await bindLanUdpSocket(localIp);
       sock.listen((event) {
         if (event != RawSocketEvent.read) return;
         final dg = sock?.receive();
@@ -603,13 +649,19 @@ class LanIdentityService {
 
   // ────────────────── 4. HTTP <title>, Chromecast JSON & OS ARP ──────────────────
 
-  static Future<HostIdentityHint?> _fetchEurekaName(String ip) async {
+  static Future<HostIdentityHint?> _fetchEurekaName(
+    String ip, {
+    bool preferHttps = false,
+  }) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(milliseconds: 300);
+      ..connectionTimeout = const Duration(milliseconds: 300)
+      ..badCertificateCallback = (_, __, ___) => true;
     try {
-      final req = await client
-          .getUrl(Uri.parse('http://$ip:8008/setup/eureka_info'))
-          .timeout(const Duration(milliseconds: 300));
+      final uri = preferHttps
+          ? Uri.parse('https://$ip:8443/setup/eureka_info')
+          : Uri.parse('http://$ip:8008/setup/eureka_info');
+      final req =
+          await client.getUrl(uri).timeout(const Duration(milliseconds: 300));
       final resp = await req.close().timeout(const Duration(milliseconds: 350));
       final body = await resp
           .transform(utf8.decoder)
@@ -617,7 +669,7 @@ class LanIdentityService {
           .timeout(const Duration(milliseconds: 350));
       final map = jsonDecode(body) as Map<String, dynamic>;
       final name = cleanHostname(map['name']?.toString());
-      final mac = map['mac_address']?.toString();
+      final mac = cleanMacAddress(map['mac_address']?.toString());
       if (name == null && mac == null) return null;
       return HostIdentityHint()
         ..friendlyName = name
@@ -682,10 +734,9 @@ class LanIdentityService {
       if (arpFile.existsSync()) {
         for (final line in arpFile.readAsLinesSync().skip(1)) {
           final cols = line.trim().split(RegExp(r'\s+'));
-          if (cols.length >= 4 &&
-              cols[0].startsWith('$subnetPrefix.') &&
-              cols[3] != '00:00:00:00:00:00') {
-            ensure(cols[0]).macAddress ??= cols[3].toUpperCase();
+          if (cols.length >= 4 && cols[0].startsWith('$subnetPrefix.')) {
+            final mac = cleanMacAddress(cols[3]);
+            if (mac != null) ensure(cols[0]).macAddress ??= mac;
           }
         }
       }
@@ -696,10 +747,11 @@ class LanIdentityService {
           .timeout(const Duration(milliseconds: 250));
       if (res.exitCode == 0) {
         for (final line in res.stdout.toString().split('\n')) {
-          final m = RegExp(r'^(\d+\.\d+\.\d+\.\d+)\s+.*lladdr\s+([0-9a-fA-F:]{17})')
+          final m = RegExp(r'^(\d+\.\d+\.\d+\.\d+)\s+.*lladdr\s+([0-9a-fA-F:-]{17})')
               .firstMatch(line.trim());
           if (m != null && m.group(1)!.startsWith('$subnetPrefix.')) {
-            ensure(m.group(1)!).macAddress ??= m.group(2)!.toUpperCase();
+            final mac = cleanMacAddress(m.group(2));
+            if (mac != null) ensure(m.group(1)!).macAddress ??= mac;
           }
         }
       }

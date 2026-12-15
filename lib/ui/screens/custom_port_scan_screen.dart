@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../models/security_model.dart';
+import '../../services/app_settings_service.dart';
+import '../../services/network_info_service.dart';
 import '../../services/scanner_service.dart';
 import '../../services/vulnerability_db.dart';
 
@@ -109,26 +111,16 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
     return ports.toList()..sort();
   }
 
-  static String? _normalizeTargetHost(String raw) {
-    var h = raw.trim().replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
-    h = h.split('/').first.split(':').first.trim();
-    if (h.isEmpty) return null;
-    final ipv4 = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$').firstMatch(h);
-    if (ipv4 != null) {
-      for (int i = 1; i <= 4; i++) {
-        final oct = int.tryParse(ipv4.group(i)!) ?? 999;
-        if (oct < 0 || oct > 255) return null;
-      }
-      return h;
-    }
-    return RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(h) ? h : null;
-  }
-
   Future<void> _startScan() async {
-    final targetIp = _normalizeTargetHost(_ipController.text);
+    final isZh = AppSettingsService().isChinese;
+    final targetIp = NetworkInfoService.normalizeTargetHost(_ipController.text);
     if (targetIp == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a valid IPv4 address or hostname.')),
+        SnackBar(
+          content: Text(isZh
+              ? '请输入有效的 IPv4 地址或主机名（如 192.168.0.1）'
+              : 'Please enter a valid IPv4 address or hostname.'),
+        ),
       );
       return;
     }
@@ -137,8 +129,11 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
     final ports = _parsePorts(_portsController.text);
     if (ports.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('Please specify valid ports (e.g., 80, 443 or 1-100).')),
+        SnackBar(
+          content: Text(isZh
+              ? '请输入有效的端口或范围（如 80, 443 或 1-100）'
+              : 'Please specify valid ports (e.g., 80, 443 or 1-100).'),
+        ),
       );
       return;
     }
@@ -201,8 +196,9 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
       final openCount = _results.where((r) => r.isOpen).length;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-              'Port & banner probe finished: $openCount open port(s) out of $_scannedCount checked.'),
+          content: Text(isZh
+              ? '端口与指纹探测完成：共检查 $_scannedCount 个端口，发现 $openCount 个开放'
+              : 'Port & banner probe finished: $openCount open port(s) out of $_scannedCount checked.'),
           backgroundColor: primaryWarm,
         ),
       );
@@ -218,6 +214,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isZh = AppSettingsService().isChinese;
     final openPorts = _results.where((r) => r.isOpen).toList();
     final closedPorts = _results.where((r) => !r.isOpen).toList();
 
@@ -226,8 +223,8 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
       appBar: AppBar(
         title: Text(
           widget.initialDeviceName != null
-              ? 'Port Probe • ${widget.initialDeviceName}'
-              : 'Custom Port & Banner Scanner',
+              ? '${isZh ? "端口探测" : "Port Probe"} • ${widget.initialDeviceName}'
+              : (isZh ? '自定义端口与指纹扫描' : 'Custom Port & Banner Scanner'),
           style: const TextStyle(
               fontWeight: FontWeight.bold, fontSize: 17, color: textDark),
         ),
@@ -248,9 +245,9 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Target Host IPv4',
-                  style: TextStyle(
+                Text(
+                  isZh ? '目标主机 IPv4 / 域名' : 'Target Host IPv4',
+                  style: const TextStyle(
                       fontWeight: FontWeight.bold, fontSize: 14, color: textDark),
                 ),
                 const SizedBox(height: 6),
@@ -258,7 +255,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                   controller: _ipController,
                   enabled: !_isScanning,
                   decoration: InputDecoration(
-                    hintText: 'e.g. 192.168.1.1',
+                    hintText: 'e.g. 192.168.0.1',
                     prefixIcon:
                         const Icon(Icons.computer_rounded, color: primaryWarm),
                     filled: true,
@@ -272,9 +269,11 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                 ),
                 const SizedBox(height: 14),
 
-                const Text(
-                  'Ports or Range (Comma-separated or Range up to 500)',
-                  style: TextStyle(
+                Text(
+                  isZh
+                      ? '端口列表或区间（逗号分隔，单次区间上限 500）'
+                      : 'Ports or Range (Comma-separated or Range up to 500)',
+                  style: const TextStyle(
                       fontWeight: FontWeight.bold, fontSize: 14, color: textDark),
                 ),
                 const SizedBox(height: 6),
@@ -315,8 +314,8 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('Socket Connect Timeout:',
-                        style: TextStyle(fontSize: 13, color: textDark)),
+                    Text(isZh ? '单端口连接超时：' : 'Socket Connect Timeout:',
+                        style: const TextStyle(fontSize: 13, color: textDark)),
                     Text('${_timeoutMs.toInt()} ms',
                         style: const TextStyle(
                             fontWeight: FontWeight.bold, color: primaryWarm)),
@@ -349,8 +348,12 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                         _isScanning ? Icons.stop_rounded : Icons.radar_rounded),
                     label: Text(
                       _isScanning
-                          ? 'Stop Scan ($_scannedCount / $_totalPorts)'
-                          : 'Probe Ports & Grab Banners',
+                          ? (isZh
+                              ? '停止探测 ($_scannedCount / $_totalPorts)'
+                              : 'Stop Scan ($_scannedCount / $_totalPorts)')
+                          : (isZh
+                              ? '开始端口与服务指纹探测'
+                              : 'Probe Ports & Grab Banners'),
                       style: const TextStyle(
                           fontWeight: FontWeight.bold, fontSize: 15),
                     ),
@@ -408,35 +411,40 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Row(
-                            children: [
-                              Icon(
-                                isRisky
-                                    ? Icons.warning_amber_rounded
-                                    : Icons.lock_outline_rounded,
-                                color: isRisky
-                                    ? const Color(0xFFD97706)
-                                    : Colors.green.shade700,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Port ${r.port}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 14,
-                                  color: textDark,
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Icon(
+                                  isRisky
+                                      ? Icons.warning_amber_rounded
+                                      : Icons.lock_outline_rounded,
+                                  color: isRisky
+                                      ? const Color(0xFFD97706)
+                                      : Colors.green.shade700,
+                                  size: 20,
                                 ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                '(${r.service})',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: Colors.grey.shade800,
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Port ${r.port}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: textDark,
+                                  ),
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    '(${r.service})',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: Colors.grey.shade800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                           Row(
                             children: [

@@ -223,9 +223,10 @@ class ScannerService {
       devicesFound: 0,
     ));
 
-    // Phase 0: Multicast mDNS, SSDP/UPnP XML, and ARP cache discovery
+    // Phase 0: Multicast mDNS, SSDP/UPnP XML, and ARP cache discovery bound to Wi-Fi localIp
     final multicastHints = await LanIdentityService.discoverMulticastAndNeighbors(
       subnetPrefix: subnetPrefix,
+      localIp: localIp,
     );
 
     final liveMap = <String, _LivenessResult>{};
@@ -241,7 +242,7 @@ class ScannerService {
     // Phase 1: Fast TCP SYN/RST + shared-socket UDP (:5353 mDNS QU & :137 NetBIOS) Liveness Sweep
     RawDatagramSocket? udpSweepSock;
     try {
-      udpSweepSock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      udpSweepSock = await LanIdentityService.bindLanUdpSocket(localIp);
       udpSweepSock.listen((event) {
         if (event != RawSocketEvent.read) return;
         final dg = udpSweepSock?.receive();

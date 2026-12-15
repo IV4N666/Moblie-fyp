@@ -85,6 +85,22 @@ class NetworkInfoService {
     return false;
   }
 
+  /// Normalizes user-entered IPv4 or hostname (strips http://, path, port, and rejects invalid octets)
+  static String? normalizeTargetHost(String raw) {
+    var h = raw.trim().replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+    h = h.split('/').first.split(':').first.trim();
+    if (h.isEmpty) return null;
+    final ipv4 = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$').firstMatch(h);
+    if (ipv4 != null) {
+      for (int i = 1; i <= 4; i++) {
+        final oct = int.tryParse(ipv4.group(i)!) ?? 999;
+        if (oct < 0 || oct > 255) return null;
+      }
+      return h;
+    }
+    return RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(h) ? h : null;
+  }
+
   bool _isValidLanIpv4(String ip) => isPrivateLanIpv4(ip);
 
   static int scoreInterfaceName(String name, String ip) {

@@ -28,6 +28,8 @@ class AppSettingsService extends ChangeNotifier {
   static final AppSettingsService _instance = AppSettingsService._internal();
   factory AppSettingsService() => _instance;
   AppSettingsService._internal() {
+    _isChinese =
+        PlatformDispatcher.instance.locale.languageCode.toLowerCase() == 'zh';
     _loadFromDisk();
   }
 
@@ -60,6 +62,14 @@ class AppSettingsService extends ChangeNotifier {
     if (timeoutMs != null) _portScanTimeoutMs = timeoutMs.clamp(80, 1000);
     if (maxParallel != null) _maxParallelSockets = maxParallel.clamp(5, 25);
     _saveToDisk();
+    notifyListeners();
+  }
+
+  void resetForTesting({bool isChinese = false, AppOperationMode mode = AppOperationMode.normal}) {
+    _isChinese = isChinese;
+    _mode = mode;
+    _portScanTimeoutMs = 320;
+    _maxParallelSockets = 20;
     notifyListeners();
   }
 

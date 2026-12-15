@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../services/app_settings_service.dart';
+import '../../services/network_info_service.dart';
 import '../../services/ping_service.dart';
 
 class PingDiagnosticScreen extends StatefulWidget {
@@ -40,8 +42,19 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
   }
 
   Future<void> _startPing() async {
-    final host = _hostController.text.trim();
-    if (host.isEmpty) return;
+    final isZh = AppSettingsService().isChinese;
+    final host = NetworkInfoService.normalizeTargetHost(_hostController.text);
+    if (host == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh
+              ? '请输入有效的 IPv4 地址或域名（如 192.168.0.1）'
+              : 'Please enter a valid IPv4 address or hostname.'),
+        ),
+      );
+      return;
+    }
+    _hostController.text = host;
 
     setState(() {
       _isRunning = true;
@@ -92,14 +105,16 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isZh = AppSettingsService().isChinese;
     final stats = PingStatistics.calculate(_samples);
 
     return Scaffold(
       backgroundColor: backgroundWarm,
       appBar: AppBar(
-        title: const Text(
-          'Ping & Network Jitter Diagnostics',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: textDark),
+        title: Text(
+          isZh ? '网络延迟与抖动诊断 (Ping / Jitter)' : 'Ping & Network Jitter Diagnostics',
+          style: const TextStyle(
+              fontWeight: FontWeight.bold, fontSize: 17, color: textDark),
         ),
         backgroundColor: backgroundWarm,
         elevation: 0,
@@ -126,12 +141,16 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
                           controller: _hostController,
                           enabled: !_isRunning,
                           decoration: InputDecoration(
-                            labelText: 'Host / IP Address',
-                            prefixIcon: const Icon(Icons.network_ping_rounded, color: primaryWarm),
+                            labelText: isZh ? '目标 IP / 域名' : 'Host / IP Address',
+                            prefixIcon: const Icon(Icons.network_ping_rounded,
+                                color: primaryWarm),
                             filled: true,
                             fillColor: backgroundWarm,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 8),
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide.none),
                           ),
                         ),
                       ),
@@ -139,11 +158,16 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
                       DropdownButton<int>(
                         value: _targetPort,
                         dropdownColor: cardWarm,
-                        onChanged: _isRunning ? null : (v) => setState(() => _targetPort = v ?? 80),
+                        onChanged: _isRunning
+                            ? null
+                            : (v) => setState(() => _targetPort = v ?? 80),
                         items: const [
-                          DropdownMenuItem(value: 80, child: Text('Port 80 (HTTP)')),
-                          DropdownMenuItem(value: 443, child: Text('Port 443 (HTTPS)')),
-                          DropdownMenuItem(value: 53, child: Text('Port 53 (DNS)')),
+                          DropdownMenuItem(
+                              value: 80, child: Text('Port 80 (HTTP)')),
+                          DropdownMenuItem(
+                              value: 443, child: Text('Port 443 (HTTPS)')),
+                          DropdownMenuItem(
+                              value: 53, child: Text('Port 53 (DNS)')),
                         ],
                       ),
                     ],
@@ -153,14 +177,22 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
                     width: double.infinity,
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: _isRunning ? Colors.red.shade700 : primaryWarm,
+                        backgroundColor:
+                            _isRunning ? Colors.red.shade700 : primaryWarm,
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
                       ),
                       onPressed: _isRunning ? _stopPing : _startPing,
-                      icon: Icon(_isRunning ? Icons.stop_rounded : Icons.play_arrow_rounded),
-                      label: Text(_isRunning ? 'Stop Ping Test' : 'Run Ping Diagnostic ($_totalCount Packets)'),
+                      icon: Icon(_isRunning
+                          ? Icons.stop_rounded
+                          : Icons.play_arrow_rounded),
+                      label: Text(_isRunning
+                          ? (isZh ? '停止延迟测试' : 'Stop Ping Test')
+                          : (isZh
+                              ? '开始连续延迟与抖动测试 ($_totalCount 次)'
+                              : 'Run Ping Diagnostic ($_totalCount Packets)')),
                     ),
                   ),
                 ],
@@ -173,14 +205,25 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
             if (_samples.isNotEmpty) ...[
               Row(
                 children: [
-                  _buildStatCard('Avg Latency', '${stats.avgLatencyMs} ms', Icons.speed_rounded, Colors.blue.shade700),
+                  _buildStatCard(isZh ? '平均延迟' : 'Avg Latency',
+                      '${stats.avgLatencyMs} ms', Icons.speed_rounded, Colors.blue.shade700),
                   const SizedBox(width: 8),
-                  _buildStatCard('Jitter', '${stats.jitterMs} ms', Icons.waves_rounded, Colors.deepPurple.shade700),
+                  _buildStatCard(isZh ? '网络抖动' : 'Jitter',
+                      '${stats.jitterMs} ms', Icons.waves_rounded, Colors.deepPurple.shade700),
                   const SizedBox(width: 8),
-                  _buildStatCard('Min / Max', '${stats.minLatencyMs} / ${stats.maxLatencyMs}', Icons.swap_vert_rounded, Colors.orange.shade800),
+                  _buildStatCard(
+                      isZh ? '最小/最大' : 'Min / Max',
+                      '${stats.minLatencyMs} / ${stats.maxLatencyMs}',
+                      Icons.swap_vert_rounded,
+                      Colors.orange.shade800),
                   const SizedBox(width: 8),
-                  _buildStatCard('Loss Rate', '${stats.packetLossRate}%', Icons.signal_cellular_connected_no_internet_4_bar_rounded,
-                      stats.packetLossRate > 0 ? Colors.red.shade700 : Colors.green.shade700),
+                  _buildStatCard(
+                      isZh ? '丢包率' : 'Loss Rate',
+                      '${stats.packetLossRate}%',
+                      Icons.signal_cellular_connected_no_internet_4_bar_rounded,
+                      stats.packetLossRate > 0
+                          ? Colors.red.shade700
+                          : Colors.green.shade700),
                 ],
               ),
               const SizedBox(height: 12),
@@ -198,8 +241,12 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
                 child: _samples.isEmpty
                     ? Center(
                         child: Text(
-                          'Press "Run Ping Diagnostic" to probe round-trip latency and stability.',
-                          style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                          isZh
+                              ? '点击上方按钮开始测试路由器或设备的响应延迟、RFC 3550 抖动与稳定性。'
+                              : 'Press "Run Ping Diagnostic" to probe round-trip latency and stability.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              color: Colors.grey.shade600, fontSize: 13),
                         ),
                       )
                     : ListView.builder(

@@ -1,11 +1,14 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wifi_guardian_app/main.dart';
 import 'package:wifi_guardian_app/models/device_model.dart';
 import 'package:wifi_guardian_app/models/security_model.dart';
 import 'package:wifi_guardian_app/services/anomaly_detection_service.dart';
+import 'package:wifi_guardian_app/services/app_settings_service.dart';
 import 'package:wifi_guardian_app/services/hidden_camera_service.dart';
+import 'package:wifi_guardian_app/services/history_service.dart';
 import 'package:wifi_guardian_app/services/lan_identity_service.dart';
 import 'package:wifi_guardian_app/services/network_info_service.dart';
 import 'package:wifi_guardian_app/services/ping_service.dart';
@@ -15,7 +18,7 @@ import 'package:wifi_guardian_app/services/security_scoring_service.dart';
 import 'package:wifi_guardian_app/services/vendor_lookup_service.dart';
 
 void main() {
-  test('core scoring, escaping, vendor, camera, and anomaly invariants', () {
+  test('core scoring, escaping, vendor, camera, persistence, and anomaly invariants', () {
     final demo = ScannerService.getDemoDevices('192.168.1');
     expect(demo.length, 8);
 
@@ -59,14 +62,23 @@ void main() {
           macAddress: '1C:61:FB:11:22:33'),
       'TP-Link Technologies',
     );
+    expect(
+      VendorLookupService.inferVendor('unifi-TV', '192.168.0.59', '192.168.0.1',
+          hintedVendor: 'SkyworthDigital'),
+      'SkyworthDigital',
+    );
 
-    // RFC 4180 CSV & Markdown pipe escaping (e.g. Samsung Smart TV 65")
+    // RFC 4180 CSV, Markdown, HTML & JSON report exports
     expect(ReportExportService.escapeCsvField('Samsung Smart TV 65"'),
         '"Samsung Smart TV 65"""');
     expect(ReportExportService.escapeMdCell('TV | Living Room'),
         r'TV \| Living Room');
     expect(ReportExportService.generateJsonReport(initial),
         contains('"overallScore"'));
+    expect(ReportExportService.generateHtmlReport(initial),
+        contains('<!DOCTYPE html>'));
+    expect(ReportExportService.generateMarkdownReport(initial),
+        contains('TP-Link Tapo IP Camera'));
 
     // Empty vs active camera & anomaly detection
     expect(HiddenCameraService.analyzeFromInventory(const []).totalScanned, 0);
@@ -74,6 +86,16 @@ void main() {
     final anomalies = AnomalyDetectionService.analyzeNetwork(demo);
     expect(anomalies.first.device.category, DeviceCategory.smartCamera);
     expect(anomalies.first.isAnomalous, isTrue);
+
+    // HistoryService alias, trust & fix-step checklist state
+    final history = HistoryService();
+    history.setCustomAlias('192.168.99.88', 'Living Room Plug');
+    expect(history.getCustomAlias('192.168.99.88'), 'Living Room Plug');
+    history.setCustomAlias('192.168.99.88', '');
+    expect(history.getCustomAlias('192.168.99.88'), isNull);
+    history.setDeviceTrusted('192.168.99.88', true);
+    expect(history.isDeviceTrusted('192.168.99.88'), isTrue);
+    history.setDeviceTrusted('192.168.99.88', false);
 
     // RFC 3550 jitter math
     final now = DateTime.now();
@@ -86,8 +108,8 @@ void main() {
     expect(stats.packetLossRate, 0.0);
   });
 
-  test('LAN device liveness, Wi-Fi interface priority, and multi-protocol naming', () {
-    // 1. Wi-Fi interface scoring prefers wlan0 192.168.x over cellular CGNAT & VPN tunnels
+  test('LAN device liveness, Wi-Fi interface priority, MAC cleaning, and 6-protocol naming', () {
+    // 1. Wi-Fi interface scoring & host target normalization
     expect(
       NetworkInfoService.scoreInterfaceName('wlan0', '192.168.1.25'),
       greaterThan(NetworkInfoService.scoreInterfaceName('rmnet_data0', '10.24.1.9')),
@@ -98,8 +120,17 @@ void main() {
     );
     expect(NetworkInfoService.isPrivateLanIpv4('192.168.68.1'), isTrue);
     expect(NetworkInfoService.isPrivateLanIpv4('8.8.8.8'), isFalse);
+    expect(NetworkInfoService.normalizeTargetHost('http://192.168.0.1:8080/admin'),
+        '192.168.0.1');
+    expect(NetworkInfoService.normalizeTargetHost('999.168.0.1'), isNull);
 
-    // 2. Zero-open-port TCP RST (ECONNREFUSED) confirms host alive, whereas timeout does not
+    // 2. MAC address normalization & privacy placeholder rejection (e.g. Chromecast 00:00:00:00:00:00)
+    expect(LanIdentityService.cleanMacAddress('00:00:00:00:00:00'), isNull);
+    expect(LanIdentityService.cleanMacAddress('ff:ff:ff:ff:ff:ff'), isNull);
+    expect(LanIdentityService.cleanMacAddress('b4-2e-99-aa-bb-cc'),
+        'B4:2E:99:AA:BB:CC');
+
+    // 3. Zero-open-port TCP RST (ECONNREFUSED) confirms host alive, whereas timeout does not
     expect(
       ScannerService.isAliveFromSocketError(
         SocketException('Connection refused',
@@ -121,7 +152,7 @@ void main() {
       isFalse,
     );
 
-    // 3. RFC 6762 mDNS QU bit & RFC 1035 compressed DNS-PTR response decoding
+    // 4. RFC 6762 mDNS QU bit & RFC 1035 compressed DNS-PTR response decoding
     final arpa = LanIdentityService.buildReverseArpaName('192.168.1.23')!;
     expect(arpa, '23.1.168.192.in-addr.arpa');
     final mdnsQuery =
@@ -129,12 +160,11 @@ void main() {
     expect(mdnsQuery[2], 0x00); // mDNS flags = 0x0000
     expect(mdnsQuery[mdnsQuery.length - 2], 0x80); // QU unicast-response bit
 
-    // Build synthetic DNS PTR answer reusing question offset 0xC00C -> "Ivan-iPhone.local"
     final respBuilder = BytesBuilder()
       ..add([0x47, 0x55, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])
-      ..add(mdnsQuery.sublist(12)) // Question section
-      ..add([0xC0, 0x0C]) // Answer NAME pointer to question
-      ..add([0x00, 0x0C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x78]); // TYPE=PTR, CLASS=IN, TTL=120
+      ..add(mdnsQuery.sublist(12))
+      ..add([0xC0, 0x0C])
+      ..add([0x00, 0x0C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x78]);
     final rdata = <int>[
       11, ...'Ivan-iPhone'.codeUnits,
       5, ...'local'.codeUnits,
@@ -148,30 +178,32 @@ void main() {
     );
     expect(decodedPtr, 'Ivan-iPhone');
 
-    // 4. UPnP XML <friendlyName> & <manufacturer> extraction
+    // 5. Real-world UPnP XML (<friendlyName>unifi-TV</friendlyName>) & NetBIOS NBSTAT
     final upnp = LanIdentityService.parseUpnpXmlBody(
-      '<root><device><friendlyName>TP-Link Archer AX55</friendlyName>'
-      '<manufacturer>TP-Link Technologies</manufacturer>'
-      '<modelName>Archer AX55</modelName></device></root>',
+      '<?xml version="1.0"?><root><device>'
+      '<friendlyName>unifi-TV</friendlyName>'
+      '<manufacturer>SkyworthDigital</manufacturer>'
+      '<modelName>unifi-TV</modelName></device></root>',
     );
-    expect(upnp?.bestName, 'TP-Link Archer AX55');
-    expect(upnp?.vendor, 'TP-Link Technologies');
+    expect(upnp?.bestName, 'unifi-TV');
+    expect(upnp?.vendor, 'SkyworthDigital');
 
-    // 5. NetBIOS NBSTAT response parser (15-byte workstation name + 6-byte hardware MAC)
     final nbPkt = BytesBuilder()
-      ..add(List<int>.filled(56, 0)) // Header + question + RR preamble
-      ..addByte(1) // 1 NetBIOS name entry
-      ..add('DESKTOP-HOME   '.codeUnits) // 15-char padded name
-      ..add([0x00, 0x04, 0x00]) // 0x00 Workstation suffix, unique node flag
-      ..add([0xB4, 0x2E, 0x99, 0xAA, 0xBB, 0xCC]); // 6-byte unit ID MAC
+      ..add(List<int>.filled(56, 0))
+      ..addByte(1)
+      ..add('DESKTOP-HOME   '.codeUnits)
+      ..add([0x00, 0x04, 0x00])
+      ..add([0xB4, 0x2E, 0x99, 0xAA, 0xBB, 0xCC]);
     final nb = LanIdentityService.parseNetBiosResponse(nbPkt.toBytes());
     expect(nb?.hostname, 'DESKTOP-HOME');
     expect(nb?.macAddress, 'B4:2E:99:AA:BB:CC');
 
-    // 6. HTML <title> & hostname sanitizer + smart brand fallback
+    // 6. HTML <title> error filtering & smart brand fallback
     expect(LanIdentityService.extractHtmlTitle('<html><title>Archer AX73</title></html>'),
         'Archer AX73');
     expect(LanIdentityService.extractHtmlTitle('<title>404 Not Found</title>'), isNull);
+    expect(LanIdentityService.extractHtmlTitle('<title>401 Unauthorized</title>'), isNull);
+    expect(LanIdentityService.extractHtmlTitle('<title>Index of /</title>'), isNull);
     expect(
       LanIdentityService.cleanHostname('Living Room TV._googlecast._tcp.local'),
       'Living Room TV',
@@ -197,8 +229,106 @@ void main() {
     );
   });
 
-  testWidgets('app boots and renders main dashboard', (tester) async {
+  testWidgets('end-to-end Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {
+    AppSettingsService().resetForTesting(isChinese: false, mode: AppOperationMode.normal);
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     await tester.pumpWidget(const WifiGuardianApp());
-    expect(find.textContaining('Wi-Fi'), findsWidgets);
+    expect(find.text('Wi-Fi Guardian'), findsOneWidget);
+
+    // 1. Enable Presentation Demo Mode & run full 8-device home checkup
+    await tester.tap(find.byIcon(Icons.school_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('Run Demo Home Checkup'), findsOneWidget);
+
+    await tester.tap(find.text('Run Demo Home Checkup'));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Home Devices (8)'), findsOneWidget);
+    expect(find.text('Top Priority Fix for Your Home'), findsOneWidget);
+    expect(find.text('TP-Link Tapo IP Camera'), findsOneWidget);
+
+    // 2. Bilingual toggle (EN -> 中文 -> EN)
+    await tester.tap(find.text('中文'));
+    await tester.pumpAndSettle();
+    expect(find.text('家庭 Wi-Fi 安全卫士'), findsOneWidget);
+    expect(find.text('优先处理建议：先保护这台设备'), findsOneWidget);
+    expect(find.text('家里的设备清单 (8)'), findsOneWidget);
+
+    await tester.tap(find.text('EN'));
+    await tester.pumpAndSettle();
+    expect(find.text('Wi-Fi Guardian'), findsOneWidget);
+
+    // 3. Open top-priority risky device, complete 1st vulnerability checklist & Re-Check to boost score
+    await tester.tap(find.text('Open Easy Fix Steps →'));
+    await tester.pumpAndSettle();
+    expect(find.text('Recommended Actions (3)'), findsOneWidget);
+
+    // Check off the 3 steps of the first vulnerability (Telnet) and tap Re-Check
+    for (int i = 0; i < 3; i++) {
+      final unchecked = find.byIcon(Icons.check_box_outline_blank_rounded);
+      await tester.ensureVisible(unchecked.first);
+      await tester.tap(unchecked.first);
+      await tester.pumpAndSettle();
+    }
+    final recheckBtn = find.text('Re-Check Device Security Now');
+    await tester.ensureVisible(recheckBtn);
+    await tester.tap(recheckBtn);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(find.text('Recommended Actions (2)'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // 4. Open Export Audit Report Modal and switch formats
+    await tester.tap(find.byIcon(Icons.description_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('Export Security Audit Report'), findsOneWidget);
+    await tester.tap(find.text('JSON (Technical)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    // 5. Switch to Expert Mode & verify HUD + sub-tools (Camera Sniffer, AI Anomalies, Security Tips)
+    await tester.tap(find.text('Family'));
+    await tester.pumpAndSettle();
+    expect(find.text('EXPERT TECHNICAL HUD'), findsOneWidget);
+    expect(find.text('Subnet Data Grid (8)'), findsOneWidget);
+
+    await tester.tap(find.text('Camera Sniffer'));
+    await tester.pumpAndSettle();
+    expect(find.text('Camera & Privacy Sniffer'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Port & Banner'));
+    await tester.pumpAndSettle();
+    expect(find.text('Probe Ports & Grab Banners'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Ping & Jitter'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ping & Network Jitter Diagnostics'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('AI Anomalies'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unsupervised Baseline Profiling'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.lightbulb_outline));
+    await tester.pumpAndSettle();
+    expect(find.text('Home Wi-Fi Security Guide'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
   });
 }

@@ -239,6 +239,15 @@ class VendorLookupService {
     if (_matchesKeyword(lower, ['lg', 'webos'])) {
       return 'LG Electronics';
     }
+    if (_matchesKeyword(lower, ['skyworth'])) {
+      return 'Skyworth Digital';
+    }
+    if (_matchesKeyword(lower, ['hisense'])) {
+      return 'Hisense Visual';
+    }
+    if (_matchesKeyword(lower, ['tcl', 'roku'])) {
+      return 'TCL / Roku Smart TV';
+    }
     if (_matchesKeyword(lower, ['sony', 'bravia', 'playstation', 'ps5', 'ps4'])) {
       return 'Sony Corporation';
     }
