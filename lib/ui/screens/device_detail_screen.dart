@@ -212,11 +212,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
 
     if (mounted) {
       setState(() {
-        _currentDevice = _currentDevice.copyWith(
-          openPorts: updated.openPorts,
-          vulnerabilities: updated.vulnerabilities,
-          responseTimeMs: updated.responseTimeMs,
-        );
+        _currentDevice = updated;
         _isRechecking = false;
       });
       _notifyParent();

@@ -33,7 +33,7 @@ class AppSettingsService extends ChangeNotifier {
 
   AppOperationMode _mode = AppOperationMode.normal;
   bool _isChinese = false;
-  int _portScanTimeoutMs = 150;
+  int _portScanTimeoutMs = 320;
   int _maxParallelSockets = 20;
 
   AppOperationMode get mode => _mode;
@@ -73,7 +73,7 @@ class AppSettingsService extends ChangeNotifier {
           : AppOperationMode.normal;
       _isChinese = data['isChinese'] as bool? ?? false;
       _portScanTimeoutMs =
-          (data['portScanTimeoutMs'] as int? ?? 150).clamp(80, 1000);
+          (data['portScanTimeoutMs'] as int? ?? 320).clamp(80, 1000);
       _maxParallelSockets =
           (data['maxParallelSockets'] as int? ?? 20).clamp(5, 25);
     } catch (_) {}
