@@ -40,10 +40,20 @@ class LanIdentityService {
     '_device-info._tcp.local',
     '_workstation._tcp.local',
     '_googlecast._tcp.local',
+    '_androidtvremote2._tcp.local',
+    '_adb-tls-connect._tcp.local',
     '_airplay._tcp.local',
     '_raop._tcp.local',
     '_companion-link._tcp.local',
+    '_rdlink._tcp.local',
+    '_remoted._tcp.local',
+    '_sleep-proxy._udp.local',
     '_hap._tcp.local',
+    '_matter._tcp.local',
+    '_matterc._udp.local',
+    '_shelly._tcp.local',
+    '_ewelink._tcp.local',
+    '_hue._tcp.local',
     '_ipp._tcp.local',
     '_printer._tcp.local',
     '_http._tcp.local',
@@ -102,26 +112,35 @@ class LanIdentityService {
     return norm;
   }
 
-  /// Binds a UDP socket explicitly to [localIp] so multicast/broadcast egresses via Wi-Fi (not 4G/VPN)
+  /// Binds a UDP socket explicitly to [localIp] with SO_BROADCAST & multicastHops configured
   static Future<RawDatagramSocket> bindLanUdpSocket(
     String? localIp, {
     int port = 0,
     bool reuseAddress = false,
+    int multicastHops = 255,
   }) async {
+    RawDatagramSocket? sock;
     if (localIp != null && localIp.isNotEmpty) {
       try {
-        return await RawDatagramSocket.bind(
+        sock = await RawDatagramSocket.bind(
           InternetAddress(localIp),
           port,
           reuseAddress: reuseAddress,
         );
       } catch (_) {}
     }
-    return RawDatagramSocket.bind(
+    sock ??= await RawDatagramSocket.bind(
       InternetAddress.anyIPv4,
       port,
       reuseAddress: reuseAddress,
     );
+    try {
+      sock.broadcastEnabled = true;
+    } catch (_) {}
+    try {
+      sock.multicastHops = multicastHops;
+    } catch (_) {}
+    return sock;
   }
 
   static Future<NetworkInterface?> _findInterfaceForIp(String? localIp) async {
@@ -138,20 +157,26 @@ class LanIdentityService {
     return null;
   }
 
-  /// Phase 0 passive/multicast sweep (~900ms): discovers SSDP/UPnP, mDNS, and ARP neighbors
+  /// Phase 0 passive/multicast/broadcast sweep (~1.1s): discovers SSDP/UPnP, 2-wave mDNS,
+  /// Xiaomi miIO, Windows/ONVIF WS-Discovery, TP-Link Kasa/Tapo, Tuya, WiZ, CoAP, and ARP neighbors
   static Future<Map<String, HostIdentityHint>> discoverMulticastAndNeighbors({
     required String subnetPrefix,
     String? localIp,
+    String? broadcastIp,
+    bool Function(String ip)? acceptIp,
   }) async {
     final Map<String, HostIdentityHint> map = {};
+    final isAllowed = acceptIp ?? ((String ip) => ip.startsWith('$subnetPrefix.'));
+    final bcast = broadcastIp ?? '$subnetPrefix.255';
 
     HostIdentityHint ensure(String ip) =>
         map.putIfAbsent(ip, () => HostIdentityHint());
 
     await Future.wait([
-      _discoverSsdp(subnetPrefix, localIp, ensure),
-      _discoverMdnsMulticast(subnetPrefix, localIp, ensure),
-      readArpNeighbors(subnetPrefix, ensure),
+      _discoverSsdp(isAllowed, localIp, ensure),
+      _discoverMdnsMulticast(isAllowed, localIp, ensure),
+      _discoverIotAndWindowsBroadcasts(isAllowed, localIp, bcast, ensure),
+      readArpNeighbors(subnetPrefix, ensure, acceptIp: isAllowed),
     ]);
 
     return map;
@@ -372,7 +397,7 @@ class LanIdentityService {
   }
 
   static Future<void> _discoverMdnsMulticast(
-    String subnetPrefix,
+    bool Function(String ip) acceptIp,
     String? localIp,
     HostIdentityHint Function(String ip) ensure,
   ) async {
@@ -384,11 +409,10 @@ class LanIdentityService {
     void handleDatagram(Datagram? dg) {
       if (dg == null) return;
       final senderIp = dg.address.address;
-      if (!senderIp.startsWith('$subnetPrefix.')) return;
+      if (!acceptIp(senderIp)) return;
       final newSvcs = _extractMdnsMetadata(dg.data, ensure(senderIp));
-      // Follow up any newly enumerated DNS-SD service types (Sonos, Matter, Hue, HomeKit, etc.)
       for (final svc in newSvcs) {
-        if (queriedServices.length < 40 && queriedServices.add(svc)) {
+        if (queriedServices.length < 48 && queriedServices.add(svc)) {
           try {
             querySock?.send(
               buildDnsPtrQuery(svc, txId: 0, unicastResponse: true),
@@ -406,20 +430,34 @@ class LanIdentityService {
         if (event == RawSocketEvent.read) handleDatagram(querySock?.receive());
       });
 
-      // Also listen on multicast :5353 on the Wi-Fi interface when OS allows shared port binding
+      // Bind multicast :5353 (trying reusePort on Android/Linux so we coexist with system mdnsd)
+      final wifiIface = await _findInterfaceForIp(localIp);
       try {
-        final wifiIface = await _findInterfaceForIp(localIp);
         mcastSock = await RawDatagramSocket.bind(
           InternetAddress.anyIPv4,
           5353,
           reuseAddress: true,
+          reusePort: !Platform.isWindows,
         );
-        mcastSock.joinMulticast(mcast, wifiIface);
+      } catch (_) {
+        try {
+          mcastSock = await RawDatagramSocket.bind(
+            InternetAddress.anyIPv4,
+            5353,
+            reuseAddress: true,
+          );
+        } catch (_) {}
+      }
+      if (mcastSock != null) {
+        try {
+          mcastSock.joinMulticast(mcast, wifiIface);
+        } catch (_) {}
         mcastSock.listen((event) {
           if (event == RawSocketEvent.read) handleDatagram(mcastSock?.receive());
         });
-      } catch (_) {}
+      }
 
+      // Wave 1 (QU unicast-response) + Wave 2 after 360ms (crosses DTIM=3 beacon sleep cycle!)
       for (final svc in _mdnsServices) {
         querySock.send(
           buildDnsPtrQuery(svc, txId: 0, unicastResponse: true),
@@ -427,8 +465,15 @@ class LanIdentityService {
           5353,
         );
       }
-
-      await Future.delayed(const Duration(milliseconds: 780));
+      await Future.delayed(const Duration(milliseconds: 360));
+      for (final svc in _mdnsServices) {
+        querySock.send(
+          buildDnsPtrQuery(svc, txId: 0, unicastResponse: false),
+          mcast,
+          5353,
+        );
+      }
+      await Future.delayed(const Duration(milliseconds: 520));
     } catch (_) {
     } finally {
       querySock?.close();
@@ -497,6 +542,10 @@ class LanIdentityService {
                 hint.friendlyName ??= cleanHostname(v);
               }
               if (k == 'md' || k == 'model' || k == 'am') hint.model ??= v;
+              if (k == 'deviceid' || k == 'mac' || k == 'id') {
+                final mac = cleanMacAddress(v);
+                if (mac != null) hint.macAddress ??= mac;
+              }
             }
           }
         }
@@ -509,7 +558,7 @@ class LanIdentityService {
   // ────────────────── 2. SSDP / UPnP Multicast & XML FriendlyName ──────────────────
 
   static Future<void> _discoverSsdp(
-    String subnetPrefix,
+    bool Function(String ip) acceptIp,
     String? localIp,
     HostIdentityHint Function(String ip) ensure,
   ) async {
@@ -517,13 +566,13 @@ class LanIdentityService {
     final xmlLocations = <String, String>{};
 
     try {
-      sock = await bindLanUdpSocket(localIp);
+      sock = await bindLanUdpSocket(localIp, multicastHops: 4);
       sock.listen((event) {
         if (event != RawSocketEvent.read) return;
         final dg = sock?.receive();
         if (dg == null) return;
         final ip = dg.address.address;
-        if (!ip.startsWith('$subnetPrefix.')) return;
+        if (!acceptIp(ip)) return;
 
         final hint = ensure(ip);
         final text = utf8.decode(dg.data, allowMalformed: true);
@@ -861,14 +910,21 @@ class LanIdentityService {
   static Future<({bool alive, int? ttl, int? rttMs})> probeIcmpPing(
     String ip,
   ) async {
+    Process? proc;
     try {
       final args = Platform.isWindows
           ? ['-n', '1', '-w', '350', ip]
           : ['-c', '1', '-W', '1', ip];
-      final res = await Process.run('ping', args)
-          .timeout(const Duration(milliseconds: 1150));
-      return parsePingOutput(res.stdout.toString());
+      proc = await Process.start('ping', args);
+      final outFuture = proc.stdout.transform(utf8.decoder).join();
+      await proc.exitCode.timeout(const Duration(milliseconds: 1100));
+      final out =
+          await outFuture.timeout(const Duration(milliseconds: 200), onTimeout: () => '');
+      return parsePingOutput(out);
     } catch (_) {
+      try {
+        proc?.kill();
+      } catch (_) {}
       return (alive: false, ttl: null, rttMs: null);
     }
   }
@@ -911,14 +967,16 @@ class LanIdentityService {
 
   static Future<void> readArpNeighbors(
     String subnetPrefix,
-    HostIdentityHint Function(String ip) ensure,
-  ) async {
+    HostIdentityHint Function(String ip) ensure, {
+    bool Function(String ip)? acceptIp,
+  }) async {
+    final isAllowed = acceptIp ?? ((String ip) => ip.startsWith('$subnetPrefix.'));
     try {
       final arpFile = File('/proc/net/arp');
       if (arpFile.existsSync()) {
         for (final line in arpFile.readAsLinesSync().skip(1)) {
           final cols = line.trim().split(RegExp(r'\s+'));
-          if (cols.length >= 4 && cols[0].startsWith('$subnetPrefix.')) {
+          if (cols.length >= 4 && isAllowed(cols[0])) {
             final mac = cleanMacAddress(cols[3]);
             if (mac != null) ensure(cols[0]).macAddress ??= mac;
           }
@@ -926,19 +984,260 @@ class LanIdentityService {
       }
     } catch (_) {}
 
-    try {
-      final res = await Process.run('ip', ['neigh'])
-          .timeout(const Duration(milliseconds: 250));
-      if (res.exitCode == 0) {
-        for (final line in res.stdout.toString().split('\n')) {
-          final m = RegExp(r'^(\d+\.\d+\.\d+\.\d+)\s+.*lladdr\s+([0-9a-fA-F:-]{17})')
-              .firstMatch(line.trim());
-          if (m != null && m.group(1)!.startsWith('$subnetPrefix.')) {
-            final mac = cleanMacAddress(m.group(2));
-            if (mac != null) ensure(m.group(1)!).macAddress ??= mac;
+    if (!Platform.isAndroid) {
+      try {
+        final res = await Process.run('ip', ['neigh'])
+            .timeout(const Duration(milliseconds: 250));
+        if (res.exitCode == 0) {
+          for (final line in res.stdout.toString().split('\n')) {
+            final m = RegExp(
+                    r'^(\d+\.\d+\.\d+\.\d+)\s+.*lladdr\s+([0-9a-fA-F:-]{17})')
+                .firstMatch(line.trim());
+            if (m != null && isAllowed(m.group(1)!)) {
+              final mac = cleanMacAddress(m.group(2));
+              if (mac != null) ensure(m.group(1)!).macAddress ??= mac;
+            }
           }
         }
+      } catch (_) {}
+    }
+  }
+
+  // ────────── 5. Smart Home IoT & Windows Broadcast/Multicast Discovery ──────────
+
+  /// Xiaomi / Aqara / Roborock / Yeelight 32-byte miIO UDP :54321 Hello
+  static final Uint8List miioHelloPacket = Uint8List.fromList([
+    0x21, 0x31, 0x00, 0x20,
+    for (int i = 0; i < 28; i++) 0xFF,
+  ]);
+
+  /// TP-Link Kasa 29-byte XOR-0xAB `{"system":{"get_sysinfo":{}}}` UDP :9999 query
+  static final Uint8List tpLinkKasaQueryPacket = Uint8List.fromList([
+    0xd0, 0xf2, 0x81, 0xf8, 0x8b, 0xff, 0x9a, 0xf7,
+    0xd5, 0xef, 0x94, 0xb6, 0xd1, 0xb4, 0xc0, 0x9f,
+    0xec, 0x95, 0xe6, 0x8f, 0xe1, 0x87, 0xe8, 0xca,
+    0xf0, 0x8b, 0xf6, 0x8b, 0xf6,
+  ]);
+
+  /// TP-Link Tapo 16-byte TDP v2 broadcast header UDP :20002
+  static final Uint8List tpLinkTapoQueryPacket = Uint8List.fromList([
+    0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x46, 0x3c, 0xb5, 0xd3,
+  ]);
+
+  /// CoAP All-Nodes `GET /.well-known/core` UDP 224.0.1.187:5683
+  static final Uint8List coapWellKnownPacket = Uint8List.fromList([
+    0x40, 0x01, 0xbb, 0x77, 0xbb, 0x77, 0x65, 0x6c, 0x6c, 0x2d,
+    0x6b, 0x6e, 0x6f, 0x77, 0x6e, 0x04, 0x63, 0x6f, 0x72, 0x65,
+  ]);
+
+  static const String wsDiscoveryProbeXml =
+      '<?xml version="1.0" encoding="utf-8"?>'
+      '<Envelope xmlns:tds="http://www.onvif.org/ver10/device/wsdl" '
+      'xmlns="http://www.w3.org/2003/05/soap-envelope">'
+      '<Header>'
+      '<wsa:MessageID xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
+      'uuid:6c8b6d5a-1d2e-4f8a-9b3c-112233445566</wsa:MessageID>'
+      '<wsa:To xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
+      'urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>'
+      '<wsa:Action xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
+      'http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>'
+      '</Header><Body>'
+      '<Probe xmlns="http://schemas.xmlsoap.org/ws/2005/04/discovery"><Types /></Probe>'
+      '</Body></Envelope>';
+
+  static HostIdentityHint? parseMiioResponse(Uint8List data) {
+    if (data.length < 32 || data[0] != 0x21 || data[1] != 0x31) return null;
+    final devId = data
+        .sublist(8, 12)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join()
+        .toUpperCase();
+    return HostIdentityHint()
+      ..vendor = 'Xiaomi Ecosystem'
+      ..model =
+          devId == 'FFFFFFFF' ? 'Xiaomi Smart Home (miIO)' : 'Xiaomi Smart Home ($devId)';
+  }
+
+  static String decodeTpLinkXor(Uint8List data) {
+    int key = 0xAB;
+    final out = Uint8List(data.length);
+    for (int i = 0; i < data.length; i++) {
+      final b = data[i];
+      out[i] = b ^ key;
+      key = b;
+    }
+    return utf8.decode(out, allowMalformed: true);
+  }
+
+  static HostIdentityHint? parseTpLinkKasaResponse(Uint8List data) {
+    if (data.length < 8) return null;
+    try {
+      final jsonStr = decodeTpLinkXor(data);
+      final root = jsonDecode(jsonStr) as Map<String, dynamic>;
+      final sys = (root['system'] as Map<String, dynamic>?)?['get_sysinfo']
+          as Map<String, dynamic>?;
+      if (sys == null) return null;
+      return HostIdentityHint()
+        ..explicitName = cleanHostname(sys['alias']?.toString())
+        ..model = sys['model']?.toString()
+        ..macAddress = cleanMacAddress(sys['mac']?.toString())
+        ..vendor = 'TP-Link Technologies';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static HostIdentityHint? parseWsDiscoveryResponse(String xml) {
+    if (!xml.contains('ProbeMatch') && !xml.contains('ResolveMatch')) {
+      return null;
+    }
+    if (xml.toLowerCase().contains('onvif.org')) {
+      final nameMatch =
+          RegExp(r'onvif://www\.onvif\.org/name/([^<\s]+)', caseSensitive: false)
+              .firstMatch(xml);
+      final name = nameMatch != null
+          ? cleanHostname(Uri.decodeComponent(nameMatch.group(1)!))
+          : null;
+      return HostIdentityHint()
+        ..explicitName = name
+        ..model = name ?? 'ONVIF IP Camera';
+    }
+    return HostIdentityHint()
+      ..vendor = 'Microsoft Windows PC'
+      ..model = 'Windows PC / WSD Host';
+  }
+
+  static Future<void> _discoverIotAndWindowsBroadcasts(
+    bool Function(String ip) acceptIp,
+    String? localIp,
+    String broadcastIp,
+    HostIdentityHint Function(String ip) ensure,
+  ) async {
+    RawDatagramSocket? sock;
+    RawDatagramSocket? tuya6666;
+    RawDatagramSocket? tuya6667;
+
+    void onTuyaPacket(Datagram? dg) {
+      if (dg == null || dg.data.length < 16) return;
+      final ip = dg.address.address;
+      if (!acceptIp(ip)) return;
+      final d = dg.data;
+      final isTuyaMagic = (d[0] == 0x00 &&
+              d[1] == 0x00 &&
+              ((d[2] == 0x55 && d[3] == 0xAA) ||
+                  (d[2] == 0x66 && d[3] == 0x99)));
+      if (isTuyaMagic) {
+        ensure(ip)
+          ..vendor ??= 'Tuya Smart'
+          ..model ??= 'Tuya Smart Home Device';
       }
-    } catch (_) {}
+    }
+
+    try {
+      sock = await bindLanUdpSocket(localIp, reuseAddress: true);
+      sock.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = sock?.receive();
+        if (dg == null) return;
+        final ip = dg.address.address;
+        if (!acceptIp(ip)) return;
+        final hint = ensure(ip);
+        final p = dg.port;
+
+        if (p == 54321) {
+          final mi = parseMiioResponse(dg.data);
+          if (mi != null) hint.mergeFrom(mi);
+        } else if (p == 9999) {
+          final kasa = parseTpLinkKasaResponse(dg.data);
+          if (kasa != null) hint.mergeFrom(kasa);
+        } else if (p == 20002) {
+          hint.vendor ??= 'TP-Link Technologies';
+          final txt = utf8.decode(dg.data, allowMalformed: true);
+          final mod = RegExp(r'"device_model"\s*:\s*"([^"]+)"')
+              .firstMatch(txt)
+              ?.group(1);
+          hint.model ??= mod != null ? 'TP-Link Tapo $mod' : 'TP-Link Tapo Device';
+        } else if (p == 3702) {
+          final wsd = parseWsDiscoveryResponse(
+              utf8.decode(dg.data, allowMalformed: true));
+          if (wsd != null) hint.mergeFrom(wsd);
+        } else if (p == 38899) {
+          hint.vendor ??= 'WiZ Smart Lighting';
+          final txt = utf8.decode(dg.data, allowMalformed: true);
+          final mac = RegExp(r'"mac"\s*:\s*"([0-9a-fA-F]{12})"')
+              .firstMatch(txt)
+              ?.group(1);
+          if (mac != null) {
+            final colons = [
+              for (int i = 0; i < 12; i += 2) mac.substring(i, i + 2)
+            ].join(':');
+            hint.macAddress ??= cleanMacAddress(colons);
+          }
+          hint.model ??= 'WiZ Smart Bulb';
+        } else if (p == 137) {
+          final nb = parseNetBiosResponse(dg.data);
+          if (nb != null) hint.mergeFrom(nb);
+        } else if (p == 5683) {
+          hint.model ??= 'CoAP / Shelly IoT Device';
+        }
+      });
+
+      // Passive Tuya heartbeat listeners (:6666 & :6667)
+      try {
+        tuya6666 = await RawDatagramSocket.bind(
+            InternetAddress.anyIPv4, 6666,
+            reuseAddress: true);
+        tuya6666.broadcastEnabled = true;
+        tuya6666.listen((e) {
+          if (e == RawSocketEvent.read) onTuyaPacket(tuya6666?.receive());
+        });
+      } catch (_) {}
+      try {
+        tuya6667 = await RawDatagramSocket.bind(
+            InternetAddress.anyIPv4, 6667,
+            reuseAddress: true);
+        tuya6667.broadcastEnabled = true;
+        tuya6667.listen((e) {
+          if (e == RawSocketEvent.read) onTuyaPacket(tuya6667?.receive());
+        });
+      } catch (_) {}
+
+      final subnetBcast = InternetAddress(broadcastIp);
+      final globalBcast = InternetAddress('255.255.255.255');
+      final wsdMcast = InternetAddress('239.255.255.250');
+      final coapMcast = InternetAddress('224.0.1.187');
+      final wsdBytes = utf8.encode(wsDiscoveryProbeXml);
+      final wizBytes =
+          utf8.encode('{"method":"getSystemConfig","params":{}}');
+
+      void sendAllProbes() {
+        for (final target in [subnetBcast, globalBcast]) {
+          try {
+            sock?.send(miioHelloPacket, target, 54321);
+            sock?.send(tpLinkKasaQueryPacket, target, 9999);
+            sock?.send(tpLinkTapoQueryPacket, target, 20002);
+            sock?.send(wizBytes, target, 38899);
+            sock?.send(wsdBytes, target, 3702);
+          } catch (_) {}
+        }
+        try {
+          sock?.send(netBiosQueryPacket, subnetBcast, 137);
+          sock?.send(wsdBytes, wsdMcast, 3702);
+          sock?.send(coapWellKnownPacket, coapMcast, 5683);
+        } catch (_) {}
+      }
+
+      // Send 2 waves separated by 330ms to cross DTIM=3 sleeping IoT & laptop wake windows
+      sendAllProbes();
+      await Future.delayed(const Duration(milliseconds: 330));
+      sendAllProbes();
+      await Future.delayed(const Duration(milliseconds: 520));
+    } catch (_) {
+    } finally {
+      sock?.close();
+      tuya6666?.close();
+      tuya6667?.close();
+    }
   }
 }

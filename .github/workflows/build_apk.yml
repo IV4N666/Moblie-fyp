@@ -35,6 +35,7 @@ jobs:
           cp -r test /tmp/test_backup
           cp -r assets /tmp/assets_backup
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
+          cp -r android/app/src/main/kotlin /tmp/kotlin_backup
 
       - name: Scaffold Android platform files
         run: flutter create . --project-name wifi_guardian_app --org com.example --platforms=android --overwrite
@@ -49,6 +50,8 @@ jobs:
           rm -rf assets
           cp -r /tmp/assets_backup assets
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          rm -rf android/app/src/main/kotlin
+          cp -r /tmp/kotlin_backup android/app/src/main/kotlin
 
       - name: Install dependencies
         run: flutter pub get

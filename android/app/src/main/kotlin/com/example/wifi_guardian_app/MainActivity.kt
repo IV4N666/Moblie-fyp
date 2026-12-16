@@ -1,0 +1,342 @@
+package com.example.wifi_guardian_app
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.FileDescriptor
+import java.net.ConnectException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NoRouteToHostException
+import java.net.PortUnreachableException
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+
+class MainActivity : FlutterActivity() {
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private val probePool = Executors.newFixedThreadPool(72)
+    @Volatile private var scanCancelled = false
+
+    private val nsdHosts = ConcurrentHashMap<String, String>()
+    private val activeNsdListeners = mutableListOf<NsdManager.DiscoveryListener>()
+
+    private val nsdServiceTypes = listOf(
+        "_googlecast._tcp.",
+        "_companion-link._tcp.",
+        "_rdlink._tcp.",
+        "_airplay._tcp.",
+        "_hap._tcp.",
+        "_smb._tcp.",
+        "_http._tcp.",
+        "_ipp._tcp.",
+        "_matter._tcp.",
+        "_shelly._tcp.",
+        "_ewelink._tcp.",
+        "_esphomelib._tcp."
+    )
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wifi_guardian/lan")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "beginLanScan" -> {
+                        scanCancelled = false
+                        acquireMulticast()
+                        bindToWifi(true)
+                        startNsdDiscovery()
+                        result.success(getWifiLinkInfo())
+                    }
+                    "endLanScan" -> {
+                        scanCancelled = true
+                        stopNsdDiscovery()
+                        releaseMulticast()
+                        bindToWifi(false)
+                        result.success(true)
+                    }
+                    "cancelLanScan" -> {
+                        scanCancelled = true
+                        result.success(true)
+                    }
+                    "getWifiLinkInfo" -> result.success(getWifiLinkInfo())
+                    "getNsdHosts" -> result.success(HashMap(nsdHosts))
+                    "fastIcmpAndUdpSweep" -> {
+                        val ips = call.argument<List<String>>("ips") ?: emptyList()
+                        val timeoutMs = call.argument<Int>("timeoutMs") ?: 500
+                        Thread {
+                            val alive = ConcurrentHashMap<String, Int>()
+                            val futures = ArrayList<Future<*>>(ips.size)
+                            for (ip in ips) {
+                                if (scanCancelled) break
+                                futures.add(probePool.submit {
+                                    if (scanCancelled) return@submit
+                                    val rtt = probeIcmpOrUdpUnreachable(ip, timeoutMs)
+                                    if (rtt >= 0) {
+                                        alive[ip] = rtt
+                                    }
+                                })
+                                // Gentle 4ms pacing (~25 pkts/100ms) prevents Wi-Fi DTIM broadcast drops
+                                try { Thread.sleep(4) } catch (_: Exception) {}
+                            }
+                            for (f in futures) {
+                                if (scanCancelled) break
+                                try { f.get() } catch (_: Exception) {}
+                            }
+                            runOnUiThread { result.success(HashMap(alive)) }
+                        }.start()
+                    }
+                    "arpStealthSweep" -> {
+                        val ips = call.argument<List<String>>("ips") ?: emptyList()
+                        val timeoutMs = call.argument<Int>("timeoutMs") ?: 3650
+                        Thread {
+                            val directAlive = ConcurrentHashMap<String, Int>()
+                            val arpStealthAlive = ConcurrentHashMap<String, Int>()
+                            val futures = ArrayList<Future<*>>(ips.size)
+                            for (ip in ips) {
+                                if (scanCancelled) break
+                                futures.add(probePool.submit {
+                                    if (scanCancelled) return@submit
+                                    val start = System.nanoTime()
+                                    when (probeL2ArpOracle(ip, timeoutMs)) {
+                                        1 -> {
+                                            val ms = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
+                                            directAlive[ip] = ms
+                                        }
+                                        2 -> {
+                                            arpStealthAlive[ip] = 18
+                                        }
+                                    }
+                                })
+                                // 13ms pacing = ~7.5 ARP requests per 100ms DTIM beacon (zero CAB queue overflow!)
+                                try { Thread.sleep(13) } catch (_: Exception) {}
+                            }
+                            for (f in futures) {
+                                if (scanCancelled) break
+                                try { f.get() } catch (_: Exception) {}
+                            }
+                            val payload = mapOf(
+                                "direct" to HashMap(directAlive),
+                                "stealth" to HashMap(arpStealthAlive)
+                            )
+                            runOnUiThread { result.success(payload) }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun acquireMulticast() {
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (multicastLock == null) {
+                multicastLock = wm?.createMulticastLock("wifi_guardian_multicast")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld != true) {
+                multicastLock?.acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseMulticast() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun findWifiNetwork(): Network? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        return try {
+            cm.allNetworks.firstOrNull { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun bindToWifi(enable: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        try {
+            cm.bindProcessToNetwork(if (enable) findWifiNetwork() else null)
+        } catch (_: Exception) {}
+    }
+
+    private fun getWifiLinkInfo(): Map<String, Any>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val net = findWifiNetwork() ?: return null
+        return try {
+            val lp = cm.getLinkProperties(net) ?: return null
+            val v4 = lp.linkAddresses.firstOrNull {
+                it.address is Inet4Address && !it.address.isLoopbackAddress
+            } ?: return null
+            val gw = lp.routes.firstOrNull {
+                it.isDefaultRoute && it.gateway is Inet4Address && !(it.gateway?.hostAddress ?: "").startsWith("0.")
+            }?.gateway?.hostAddress
+            mapOf(
+                "localIp" to (v4.address.hostAddress ?: ""),
+                "prefixLength" to v4.prefixLength,
+                "gatewayIp" to (gw ?: "")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun startNsdDiscovery() {
+        stopNsdDiscovery()
+        nsdHosts.clear()
+        val nsd = getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        for (svcType in nsdServiceTypes) {
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) {}
+                override fun onServiceFound(service: NsdServiceInfo) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        nsd.resolveService(service, object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(si: NsdServiceInfo, code: Int) {}
+                            override fun onServiceResolved(resolved: NsdServiceInfo) {
+                                @Suppress("DEPRECATION")
+                                val hostIp = resolved.host?.hostAddress
+                                val name = resolved.serviceName
+                                if (!hostIp.isNullOrEmpty() && !hostIp.contains(":")) {
+                                    val prev = nsdHosts[hostIp]
+                                    if (!name.isNullOrBlank() && prev.isNullOrBlank()) {
+                                        nsdHosts[hostIp] = name
+                                    } else if (prev == null) {
+                                        nsdHosts[hostIp] = ""
+                                    }
+                                }
+                            }
+                        })
+                    } catch (_: Exception) {}
+                }
+                override fun onServiceLost(service: NsdServiceInfo) {}
+                override fun onDiscoveryStopped(serviceType: String) {}
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            }
+            try {
+                nsd.discoverServices(svcType, NsdManager.PROTOCOL_DNS_SD, listener)
+                activeNsdListeners.add(listener)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopNsdDiscovery() {
+        val nsd = getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        for (l in activeNsdListeners) {
+            try { nsd.stopServiceDiscovery(l) } catch (_: Exception) {}
+        }
+        activeNsdListeners.clear()
+    }
+
+    /// In-process unprivileged IPPROTO_ICMP ping + connected UDP:33434 PortUnreachable check (0 child processes!)
+    private fun probeIcmpOrUdpUnreachable(ip: String, timeoutMs: Int): Int {
+        val addr = try { InetAddress.getByName(ip) } catch (_: Exception) { return -1 }
+
+        // 1. Try unprivileged Linux/Android SOCK_DGRAM IPPROTO_ICMP socket
+        var fd: FileDescriptor? = null
+        try {
+            fd = Os.socket(OsConstants.AF_INET, OsConstants.SOCK_DGRAM, OsConstants.IPPROTO_ICMP)
+            val echo = byteArrayOf(8, 0, 0, 0, 0, 1, 0, 1, 0x57, 0x47)
+            val start = System.nanoTime()
+            Os.sendto(fd, echo, 0, echo.size, 0, addr, 0)
+            val pfd = StructPollfd().apply {
+                this.fd = fd
+                this.events = OsConstants.POLLIN.toShort()
+            }
+            val rc = Os.poll(arrayOf(pfd), timeoutMs)
+            if (rc > 0 && (pfd.revents.toInt() and OsConstants.POLLIN) != 0) {
+                val buf = ByteArray(64)
+                val n = Os.recvfrom(fd, buf, 0, buf.size, 0, null)
+                if (n >= 8 && buf[0].toInt() == 0) {
+                    return ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            if (fd != null) try { Os.close(fd) } catch (_: Exception) {}
+        }
+
+        // 2. Connected UDP high-port probe: catches Android/iOS phones returning ICMP Port Unreachable!
+        var ds: DatagramSocket? = null
+        try {
+            ds = DatagramSocket()
+            ds.soTimeout = 180
+            ds.connect(addr, 33434)
+            val start = System.nanoTime()
+            val pkt = DatagramPacket(byteArrayOf(0), 1, addr, 33434)
+            ds.send(pkt)
+            val rx = DatagramPacket(ByteArray(16), 16)
+            ds.receive(rx)
+            return ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
+        } catch (_: PortUnreachableException) {
+            return 8
+        } catch (_: Exception) {
+        } finally {
+            try { ds?.close() } catch (_: Exception) {}
+        }
+
+        return -1
+    }
+
+    /**
+     * Kernel Layer-2 ARP Oracle (non-root Android 11-15):
+     * - Returns 1 if host actively opened or TCP-RST rejected port 445/62078
+     * - Returns 2 if host answered Layer-2 ARP (so kernel did NOT throw EHOSTUNREACH at ~3050ms)
+     *   and silently dropped TCP SYN (catches Windows Public Firewall laptops & silent phones/IoT!)
+     * - Returns 0 if host is offline (NoRouteToHostException / EHOSTUNREACH)
+     */
+    private fun probeL2ArpOracle(ip: String, timeoutMs: Int): Int {
+        val sock = Socket()
+        return try {
+            sock.connect(InetSocketAddress(ip, 445), timeoutMs)
+            1
+        } catch (_: SocketTimeoutException) {
+            2
+        } catch (_: NoRouteToHostException) {
+            0
+        } catch (e: ConnectException) {
+            val msg = (e.message ?: "").lowercase()
+            if (msg.contains("refused") || msg.contains("reset")) 1 else 0
+        } catch (_: Exception) {
+            0
+        } finally {
+            try { sock.close() } catch (_: Exception) {}
+        }
+    }
+
+    override fun onDestroy() {
+        scanCancelled = true
+        stopNsdDiscovery()
+        releaseMulticast()
+        bindToWifi(false)
+        probePool.shutdownNow()
+        super.onDestroy()
+    }
+}

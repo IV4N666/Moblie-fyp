@@ -70,7 +70,10 @@ class VendorLookupService {
     '30:F9:47': 'FiberHome (Unifi Router)',
     'BC:9D:4E': 'Skyworth Digital',
     'FA:8F:E6': 'Skyworth Digital',
-    'B8:50:D8': 'Windows Wireless PC',
+    'B8:50:D8': 'Xiaomi Communications',
+    '40:3F:8C': 'TP-Link Technologies',
+    '54:AF:97': 'TP-Link Technologies',
+    '68:FF:7B': 'TP-Link Technologies',
   };
 
   static bool _matchesKeyword(String text, List<String> tokens) {
@@ -144,6 +147,7 @@ class VendorLookupService {
         _matchesKeyword(lowerHost, [
           'macbook', 'imac', 'mac-mini', 'pc', 'desktop', 'laptop',
           'workstation', 'thinkpad', 'dell', 'lenovo', 'surface',
+          'windows', 'wsd',
         ])) {
       return DeviceCategory.computer;
     }
@@ -159,6 +163,7 @@ class VendorLookupService {
           'esp', 'esp32', 'esp8266', 'esphome', 'tuya', 'sonoff', 'hue',
           'wemo', 'tasmota', 'raspberry', 'raspberrypi', 'homeassistant',
           'aqara', 'mijia', 'yeelight', 'roborock', 'shelly',
+          'miio', 'xiaomi', 'kasa', 'wiz', 'ewelink', 'matter', 'coap',
         ])) {
       return DeviceCategory.iotDevice;
     }

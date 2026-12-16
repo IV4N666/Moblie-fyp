@@ -287,6 +287,69 @@ void main() {
     );
   });
 
+  test('CIDR subnet math, IoT broadcast parsers & missed-device discovery protocols', () {
+    // /24 home router
+    final home = NetworkContext(
+      localIp: '192.168.0.196',
+      subnetPrefix: '192.168.0',
+      gatewayIp: '192.168.0.1',
+      wifiSsid: 'Test',
+    );
+    expect(home.broadcastIp, '192.168.0.255');
+    expect(home.hostIpsToScan().length, 254);
+    expect(home.containsIp('192.168.0.208'), isTrue);
+    expect(home.containsIp('192.168.1.5'), isFalse);
+
+    // /22 TP-Link Deco / Eero mesh: phone on .70.x must still see devices + router on .68.x
+    final mesh = NetworkContext(
+      localIp: '192.168.70.15',
+      subnetPrefix: '192.168.70',
+      gatewayIp: '192.168.68.1',
+      wifiSsid: 'Mesh',
+      prefixLength: 22,
+    );
+    expect(mesh.broadcastIp, '192.168.71.255');
+    expect(mesh.containsIp('192.168.68.55'), isTrue);
+    expect(mesh.hostIpsToScan().length, 1022);
+    expect(NetworkInfoService.submaskToPrefixLength('255.255.252.0'), 22);
+    expect(NetworkInfoService.submaskToPrefixLength(null), 24);
+
+    // Real Xiaomi miIO :54321 reply captured from 192.168.0.98 on the user's Wi-Fi
+    final hex = '21310020000000002c93ff480000dfb1ffffffffffffffffffffffffffffffff';
+    final miBytes = Uint8List.fromList([
+      for (int i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16),
+    ]);
+    final mi = LanIdentityService.parseMiioResponse(miBytes);
+    expect(mi?.vendor, 'Xiaomi Ecosystem');
+    expect(mi?.model, contains('2C93FF48'));
+    expect(LanIdentityService.miioHelloPacket.length, 32);
+
+    // TP-Link Kasa XOR-autokey query decodes to the exact get_sysinfo JSON
+    expect(
+      LanIdentityService.decodeTpLinkXor(LanIdentityService.tpLinkKasaQueryPacket),
+      '{"system":{"get_sysinfo":{}}}',
+    );
+
+    // WS-Discovery: Windows PC vs ONVIF camera
+    expect(
+      LanIdentityService.parseWsDiscoveryResponse('<soap:Envelope><d:ProbeMatches/></soap:Envelope>')?.vendor,
+      'Microsoft Windows PC',
+    );
+    expect(
+      LanIdentityService.parseWsDiscoveryResponse(
+        '<ProbeMatches><Scopes>onvif://www.onvif.org/name/Tapo_C200</Scopes></ProbeMatches>',
+      )?.model,
+      'Tapo_C200',
+    );
+
+    // TP-Link OUI from the real stealth device at 192.168.0.208
+    expect(
+      VendorLookupService.inferVendor('', '192.168.0.208', '192.168.0.1',
+          macAddress: '40:3F:8C:F9:17:2D'),
+      'TP-Link Technologies',
+    );
+  });
+
   testWidgets('end-to-end Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {
     AppSettingsService().resetForTesting(isChinese: false, mode: AppOperationMode.normal);
     tester.view.physicalSize = const Size(1080, 2400);

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import '../models/device_model.dart';
 import '../models/security_model.dart';
+import 'android_lan_bridge.dart';
 import 'app_settings_service.dart';
 import 'history_service.dart';
 import 'lan_identity_service.dart';
@@ -43,8 +44,13 @@ class _LivenessResult {
 }
 
 class ScannerService {
-  // Fast Stage-1 liveness & wake ports (catches routers, web UIs, iOS 62078, Windows 445, Cast 8008, RTSP 554, SSH 22)
-  static const List<int> _wakePorts = [80, 443, 62078, 445, 8008, 8080, 554, 22];
+  // Stage-1 primer ports (2 packets max per unresolved IP so Linux unres_qlen never drops!)
+  static const List<int> _primerPorts = [80, 62078];
+
+  // Stage-1 secondary wake ports probed once ARP is primed (catches Windows, macOS, Tuya, Cast, RTSP, SSH)
+  static const List<int> _wakePorts = [
+    443, 445, 135, 6668, 7000, 8008, 8080, 554, 22, 7680,
+  ];
 
   // Full Stage-2 security & device-identification ports probed on confirmed-alive hosts
   static const List<int> probePorts = [
@@ -167,6 +173,7 @@ class ScannerService {
 
   void cancelScan() {
     _isScanCancelled = true;
+    AndroidLanBridge.cancelLanScan();
   }
 
   static int compareIps(String a, String b) {
@@ -196,250 +203,373 @@ class ScannerService {
     required String subnetPrefix,
     required String localIp,
     required String gatewayIp,
+    NetworkContext? networkContext,
     Function(ScannerProgress progress)? onProgress,
   }) async {
     _isScanCancelled = false;
+    final ctx = networkContext ??
+        NetworkContext(
+          localIp: localIp,
+          subnetPrefix: subnetPrefix,
+          gatewayIp: gatewayIp,
+          wifiSsid: 'Home Wi-Fi',
+        );
     final settings = AppSettingsService();
-    final int batchSize = settings.maxParallelSockets.clamp(5, 25);
-    // Ensure at least 360ms in Stage 1 so Wi-Fi DTIM power-save phones & ESP IoT wake up and answer ARP
+    // Cap Phase-1 host slice at 10 IPs so Wi-Fi router 2.4GHz DTIM broadcast buffer never overflows
+    final int batchSize = settings.maxParallelSockets.clamp(5, 10);
     final int wakeTimeoutMs =
-        settings.portScanTimeoutMs < 360 ? 360 : settings.portScanTimeoutMs;
+        settings.portScanTimeoutMs < 460 ? 460 : settings.portScanTimeoutMs;
     final int auditTimeoutMs =
         settings.portScanTimeoutMs < 260 ? 260 : settings.portScanTimeoutMs;
 
-    // Build target IP list (.1 .. .254, plus gatewayIp if on a /22 mesh like TP-Link Deco)
-    final targetIps = <String>[
-      if (!gatewayIp.startsWith('$subnetPrefix.') &&
-          NetworkInfoService.isPrivateLanIpv4(gatewayIp))
-        gatewayIp,
-      for (int i = 1; i <= 254; i++) '$subnetPrefix.$i',
-    ];
-    final int totalSteps = targetIps.length + 30;
+    final targetIps = ctx.hostIpsToScan();
+    final int totalSteps = targetIps.length + 50;
 
-    onProgress?.call(ScannerProgress(
-      completedHosts: 4,
-      totalHosts: totalSteps,
-      currentScanningIp: 'mDNS & UPnP Multicast...',
-      devicesFound: 0,
-    ));
-
-    // Phase 0: Multicast mDNS, SSDP/UPnP XML, and ARP cache discovery bound to Wi-Fi localIp
-    final multicastHints = await LanIdentityService.discoverMulticastAndNeighbors(
-      subnetPrefix: subnetPrefix,
-      localIp: localIp,
-    );
-
-    final liveMap = <String, _LivenessResult>{};
-    for (final ip in multicastHints.keys) {
-      liveMap[ip] = _LivenessResult(
-        ip: ip,
-        isAlive: true,
-        rttMs: 8,
-        openWakePorts: <int>{},
-      );
-    }
-
-    // Phase 1: Fast TCP SYN/RST + shared-socket UDP (:5353 mDNS QU & :137 NetBIOS) Liveness Sweep
-    RawDatagramSocket? udpSweepSock;
+    // Acquire Android WifiManager.MulticastLock, bind TRANSPORT_WIFI, and start privileged NsdManager
+    await AndroidLanBridge.beginLanScan();
     try {
-      udpSweepSock = await LanIdentityService.bindLanUdpSocket(localIp);
-      udpSweepSock.listen((event) {
-        if (event != RawSocketEvent.read) return;
-        final dg = udpSweepSock?.receive();
-        if (dg == null) return;
-        final senderIp = dg.address.address;
-        if (!senderIp.startsWith('$subnetPrefix.') && senderIp != gatewayIp) {
-          return;
-        }
-        liveMap.putIfAbsent(
-          senderIp,
-          () => _LivenessResult(
-            ip: senderIp,
+      onProgress?.call(ScannerProgress(
+        completedHosts: 4,
+        totalHosts: totalSteps,
+        currentScanningIp: 'mDNS, UPnP & IoT Broadcast...',
+        devicesFound: 0,
+      ));
+
+      // Phase 0: 2-wave mDNS, SSDP/UPnP XML, Xiaomi miIO, Windows/ONVIF WSD, Kasa/Tapo, Tuya, WiZ, CoAP
+      final multicastHints =
+          await LanIdentityService.discoverMulticastAndNeighbors(
+        subnetPrefix: subnetPrefix,
+        localIp: localIp,
+        broadcastIp: ctx.broadcastIp,
+        acceptIp: ctx.containsIp,
+      );
+
+      final liveMap = <String, _LivenessResult>{
+        localIp: _LivenessResult(
+          ip: localIp,
+          isAlive: true,
+          rttMs: 1,
+          openWakePorts: <int>{},
+        ),
+        if (NetworkInfoService.isPrivateLanIpv4(gatewayIp))
+          gatewayIp: _LivenessResult(
+            ip: gatewayIp,
             isAlive: true,
-            rttMs: 6,
+            rttMs: 3,
             openWakePorts: <int>{},
           ),
+      };
+      for (final ip in multicastHints.keys) {
+        liveMap[ip] = _LivenessResult(
+          ip: ip,
+          isAlive: true,
+          rttMs: 8,
+          openWakePorts: <int>{},
         );
-        final hint =
-            multicastHints.putIfAbsent(senderIp, () => HostIdentityHint());
-        if (dg.port == 5353) {
-          final ptr = LanIdentityService.cleanHostname(
-              LanIdentityService.parseDnsPtrResponse(dg.data));
-          if (ptr != null) hint.hostname ??= ptr;
-        } else if (dg.port == 137) {
-          final nb = LanIdentityService.parseNetBiosResponse(dg.data);
-          if (nb != null) hint.mergeFrom(nb);
-        }
-      });
-    } catch (_) {}
+      }
 
-    int completed = 10;
-    try {
-      for (int start = 0; start < targetIps.length; start += batchSize) {
-        if (_isScanCancelled) {
+      void mergeNsdMap(Map<String, String> nsd) {
+        nsd.forEach((ip, svcName) {
+          if (!ctx.containsIp(ip)) return;
+          liveMap.putIfAbsent(
+            ip,
+            () => _LivenessResult(
+              ip: ip,
+              isAlive: true,
+              rttMs: 8,
+              openWakePorts: <int>{},
+            ),
+          );
+          final cleaned = LanIdentityService.cleanHostname(svcName);
+          if (cleaned != null) {
+            multicastHints.putIfAbsent(ip, () => HostIdentityHint()).friendlyName ??=
+                cleaned;
+          }
+        });
+      }
+
+      mergeNsdMap(await AndroidLanBridge.getNsdHosts());
+
+      // Phase 1A (Android Native): Paced in-process IPPROTO_ICMP + Connected UDP:33434 sweep (0 child processes!)
+      if (Platform.isAndroid && !_isScanCancelled) {
+        onProgress?.call(ScannerProgress(
+          completedHosts: 12,
+          totalHosts: totalSteps,
+          currentScanningIp: 'ICMP & UDP Wake Sweep...',
+          devicesFound: liveMap.length,
+        ));
+        final fastHits =
+            await AndroidLanBridge.fastIcmpAndUdpSweep(targetIps, timeoutMs: 520);
+        fastHits.forEach((ip, rtt) {
+          if (ctx.containsIp(ip)) {
+            liveMap.putIfAbsent(
+              ip,
+              () => _LivenessResult(
+                ip: ip,
+                isAlive: true,
+                rttMs: rtt,
+                openWakePorts: <int>{},
+              ),
+            );
+          }
+        });
+      }
+
+      // Phase 1B: ARP-paced TCP SYN/RST + shared-socket UDP (:5353 mDNS QU, :137 NetBIOS, :54321 miIO)
+      RawDatagramSocket? udpSweepSock;
+      try {
+        udpSweepSock = await LanIdentityService.bindLanUdpSocket(localIp);
+        udpSweepSock.listen((event) {
+          if (event != RawSocketEvent.read) return;
+          final dg = udpSweepSock?.receive();
+          if (dg == null) return;
+          final senderIp = dg.address.address;
+          if (!ctx.containsIp(senderIp)) return;
+          liveMap.putIfAbsent(
+            senderIp,
+            () => _LivenessResult(
+              ip: senderIp,
+              isAlive: true,
+              rttMs: 6,
+              openWakePorts: <int>{},
+            ),
+          );
+          final hint =
+              multicastHints.putIfAbsent(senderIp, () => HostIdentityHint());
+          if (dg.port == 5353) {
+            final ptr = LanIdentityService.cleanHostname(
+                LanIdentityService.parseDnsPtrResponse(dg.data));
+            if (ptr != null) hint.hostname ??= ptr;
+          } else if (dg.port == 137) {
+            final nb = LanIdentityService.parseNetBiosResponse(dg.data);
+            if (nb != null) hint.mergeFrom(nb);
+          } else if (dg.port == 54321) {
+            final mi = LanIdentityService.parseMiioResponse(dg.data);
+            if (mi != null) hint.mergeFrom(mi);
+          }
+        });
+      } catch (_) {}
+
+      int completed = 16;
+      try {
+        for (int start = 0; start < targetIps.length; start += batchSize) {
+          if (_isScanCancelled) {
+            onProgress?.call(ScannerProgress(
+              completedHosts: completed,
+              totalHosts: totalSteps,
+              currentScanningIp: targetIps[start],
+              devicesFound: liveMap.length,
+              isCancelled: true,
+            ));
+            break;
+          }
+
+          final end = (start + batchSize > targetIps.length)
+              ? targetIps.length
+              : start + batchSize;
+          final slice = targetIps.sublist(start, end);
+
+          if (udpSweepSock != null) {
+            for (final ip in slice) {
+              try {
+                final addr = InternetAddress(ip);
+                udpSweepSock.send(LanIdentityService.netBiosQueryPacket, addr, 137);
+                udpSweepSock.send(LanIdentityService.miioHelloPacket, addr, 54321);
+                final arpa = LanIdentityService.buildReverseArpaName(ip);
+                if (arpa != null) {
+                  udpSweepSock.send(
+                    LanIdentityService.buildDnsPtrQuery(
+                      arpa,
+                      txId: 0,
+                      unicastResponse: true,
+                    ),
+                    addr,
+                    5353,
+                  );
+                }
+              } catch (_) {}
+            }
+          }
+
+          final batchRes = await Future.wait(slice.map((ip) => _checkHostAlive(
+                ip: ip,
+                isGuaranteedAlive: liveMap.containsKey(ip),
+                timeoutMs: wakeTimeoutMs,
+              )));
+
+          for (final res in batchRes) {
+            if (res.isAlive) {
+              final prev = liveMap[res.ip];
+              liveMap[res.ip] = _LivenessResult(
+                ip: res.ip,
+                isAlive: true,
+                rttMs: res.rttMs > 0 ? res.rttMs : (prev?.rttMs ?? 5),
+                openWakePorts: {...?prev?.openWakePorts, ...res.openWakePorts},
+              );
+            }
+          }
+
+          completed = 16 + end;
           onProgress?.call(ScannerProgress(
             completedHosts: completed,
             totalHosts: totalSteps,
-            currentScanningIp: targetIps[start],
+            currentScanningIp: slice.last,
             devicesFound: liveMap.length,
-            isCancelled: true,
+            isCancelled: _isScanCancelled,
           ));
-          break;
         }
+        await Future.delayed(const Duration(milliseconds: 120));
+      } finally {
+        udpSweepSock?.close();
+      }
 
-        final end = (start + batchSize > targetIps.length)
-            ? targetIps.length
-            : start + batchSize;
-        final slice = targetIps.sublist(start, end);
+      // Harvest OS ARP cache where available (Android <=9 / Linux) + latest NsdManager resolutions
+      await LanIdentityService.readArpNeighbors(
+        subnetPrefix,
+        (ip) {
+          liveMap.putIfAbsent(
+            ip,
+            () => _LivenessResult(
+              ip: ip,
+              isAlive: true,
+              rttMs: 6,
+              openWakePorts: <int>{},
+            ),
+          );
+          return multicastHints.putIfAbsent(ip, () => HostIdentityHint());
+        },
+        acceptIp: ctx.containsIp,
+      );
+      mergeNsdMap(await AndroidLanBridge.getNsdHosts());
 
-        // Fire lightweight UDP mDNS-QU + NetBIOS probes on the shared socket (catches TCP-firewalled PCs & phones)
-        if (udpSweepSock != null) {
-          for (final ip in slice) {
-            try {
-              final addr = InternetAddress(ip);
-              udpSweepSock.send(LanIdentityService.netBiosQueryPacket, addr, 137);
-              final arpa = LanIdentityService.buildReverseArpaName(ip);
-              if (arpa != null) {
-                udpSweepSock.send(
-                  LanIdentityService.buildDnsPtrQuery(
-                    arpa,
-                    txId: 0,
-                    unicastResponse: true,
-                  ),
-                  addr,
-                  5353,
+      // Phase 1C: Deep Stealth & DTIM-Sleep Verification on Remaining Quiet Local /24 IPs
+      if (!_isScanCancelled) {
+        final quietLocalIps = <String>[
+          for (int i = 1; i <= 254; i++)
+            if (!liveMap.containsKey('$subnetPrefix.$i')) '$subnetPrefix.$i',
+        ];
+        if (Platform.isAndroid && quietLocalIps.isNotEmpty) {
+          onProgress?.call(ScannerProgress(
+            completedHosts: targetIps.length + 22,
+            totalHosts: totalSteps,
+            currentScanningIp: 'Layer-2 ARP Stealth Verification...',
+            devicesFound: liveMap.length,
+          ));
+          final oracle = await AndroidLanBridge.arpStealthSweep(
+            quietLocalIps,
+            timeoutMs: 3650,
+          );
+          oracle.direct.forEach((ip, rtt) {
+            liveMap.putIfAbsent(
+              ip,
+              () => _LivenessResult(
+                ip: ip,
+                isAlive: true,
+                rttMs: rtt,
+                openWakePorts: <int>{},
+              ),
+            );
+          });
+          // Proxy-ARP / AP-Isolation Guard: only accept stealth L2-ARP timeouts when count <= 35
+          if (oracle.stealth.length <= 35) {
+            oracle.stealth.forEach((ip, rtt) {
+              liveMap.putIfAbsent(
+                ip,
+                () => _LivenessResult(
+                  ip: ip,
+                  isAlive: true,
+                  rttMs: rtt,
+                  openWakePorts: <int>{},
+                ),
+              );
+            });
+          }
+          mergeNsdMap(await AndroidLanBridge.getNsdHosts());
+        } else if (!Platform.isAndroid && quietLocalIps.isNotEmpty) {
+          // Safe bounded wave size (8) for desktop/non-Android fallback
+          const int pingWaveSize = 8;
+          for (int p = 0;
+              p < quietLocalIps.length && !_isScanCancelled;
+              p += pingWaveSize) {
+            final pEnd = (p + pingWaveSize > quietLocalIps.length)
+                ? quietLocalIps.length
+                : p + pingWaveSize;
+            final wave = quietLocalIps.sublist(p, pEnd);
+            await Future.wait(wave.map((ip) async {
+              final ping = await LanIdentityService.probeIcmpPing(ip);
+              if (ping.alive) {
+                liveMap[ip] = _LivenessResult(
+                  ip: ip,
+                  isAlive: true,
+                  rttMs: ping.rttMs ?? 8,
+                  openWakePorts: <int>{},
                 );
+                if (ping.ttl != null) {
+                  multicastHints.putIfAbsent(ip, () => HostIdentityHint()).ttl ??=
+                      ping.ttl;
+                }
               }
-            } catch (_) {}
+            }));
           }
         }
+      }
 
-        final batchRes = await Future.wait(slice.map((ip) => _checkHostAlive(
-              ip: ip,
-              isGuaranteedAlive:
-                  ip == localIp || ip == gatewayIp || liveMap.containsKey(ip),
-              timeoutMs: wakeTimeoutMs,
+      final localPhoneModel = await LanIdentityService.getLocalPhoneModel();
+
+      // Phase 2: Deep Security Port Audit & Multi-Protocol Naming on Confirmed Live Hosts
+      final List<DiscoveredDevice> discovered = [];
+      final liveList = liveMap.values.toList();
+      const int auditConcurrency = 6;
+      for (int i = 0; i < liveList.length; i += auditConcurrency) {
+        if (_isScanCancelled) break;
+        final end = (i + auditConcurrency > liveList.length)
+            ? liveList.length
+            : i + auditConcurrency;
+        final chunk = liveList.sublist(i, end);
+
+        final devices = await Future.wait(chunk.map((live) => _auditLiveHost(
+              live: live,
+              gatewayIp: gatewayIp,
+              isLocalPhone: live.ip == localIp,
+              localPhoneName: localPhoneModel,
+              perPortTimeoutMs: auditTimeoutMs,
+              multicastHint: multicastHints[live.ip],
             )));
 
-        for (final res in batchRes) {
-          if (res.isAlive) {
-            final prev = liveMap[res.ip];
-            liveMap[res.ip] = _LivenessResult(
-              ip: res.ip,
-              isAlive: true,
-              rttMs: res.rttMs > 0 ? res.rttMs : (prev?.rttMs ?? 5),
-              openWakePorts: {...?prev?.openWakePorts, ...res.openWakePorts},
-            );
-          }
+        for (final dev in devices) {
+          discovered.add(_hydrateSavedMetadata(dev));
         }
 
-        completed = 10 + end;
         onProgress?.call(ScannerProgress(
-          completedHosts: completed,
+          completedHosts: targetIps.length +
+              30 +
+              ((end / (liveList.isEmpty ? 1 : liveList.length)) * 20).round(),
           totalHosts: totalSteps,
-          currentScanningIp: slice.last,
-          devicesFound: liveMap.length,
+          currentScanningIp: chunk.last.ip,
+          devicesFound: discovered.length,
           isCancelled: _isScanCancelled,
         ));
       }
-      await Future.delayed(const Duration(milliseconds: 120));
-    } finally {
-      udpSweepSock?.close();
-    }
 
-    // Harvest any OS ARP neighbor entries populated by the 254-IP kernel ARP requests
-    await LanIdentityService.readArpNeighbors(subnetPrefix, (ip) {
-      liveMap.putIfAbsent(
-        ip,
-        () => _LivenessResult(
-          ip: ip,
-          isAlive: true,
-          rttMs: 6,
-          openWakePorts: <int>{},
-        ),
-      );
-      return multicastHints.putIfAbsent(ip, () => HostIdentityHint());
-    });
-
-    // Phase 1b: Fast parallel ICMP Ping sweep on remaining quiet IPs (catches Windows Public Firewall PCs + captures TTL=128)
-    final remainingIps =
-        targetIps.where((ip) => !liveMap.containsKey(ip)).toList();
-    const int pingWaveSize = 48;
-    for (int p = 0; p < remainingIps.length && !_isScanCancelled; p += pingWaveSize) {
-      final pEnd = (p + pingWaveSize > remainingIps.length)
-          ? remainingIps.length
-          : p + pingWaveSize;
-      final wave = remainingIps.sublist(p, pEnd);
-      await Future.wait(wave.map((ip) async {
-        final ping = await LanIdentityService.probeIcmpPing(ip);
-        if (ping.alive) {
-          liveMap[ip] = _LivenessResult(
-            ip: ip,
-            isAlive: true,
-            rttMs: ping.rttMs ?? 8,
-            openWakePorts: <int>{},
-          );
-          if (ping.ttl != null) {
-            multicastHints.putIfAbsent(ip, () => HostIdentityHint()).ttl ??=
-                ping.ttl;
-          }
+      discovered.sort((a, b) {
+        if (a.category == DeviceCategory.gateway &&
+            b.category != DeviceCategory.gateway) return -1;
+        if (b.category == DeviceCategory.gateway &&
+            a.category != DeviceCategory.gateway) return 1;
+        if (a.hasIssues && !b.hasIssues) return -1;
+        if (!a.hasIssues && b.hasIssues) return 1;
+        if (a.hasIssues &&
+            b.hasIssues &&
+            a.riskScoreDeduction != b.riskScoreDeduction) {
+          return b.riskScoreDeduction.compareTo(a.riskScoreDeduction);
         }
-      }));
+        return compareIps(a.ip, b.ip);
+      });
+
+      return discovered;
+    } finally {
+      await AndroidLanBridge.endLanScan();
     }
-
-    final localPhoneModel = await LanIdentityService.getLocalPhoneModel();
-
-    // Phase 2: Deep Security Port Audit & Multi-Protocol Naming on Confirmed Live Hosts
-    final List<DiscoveredDevice> discovered = [];
-    final liveList = liveMap.values.toList();
-    // Audit up to 6 live hosts concurrently so socket count stays < 100 FDs
-    const int auditConcurrency = 6;
-    for (int i = 0; i < liveList.length; i += auditConcurrency) {
-      if (_isScanCancelled) break;
-      final end = (i + auditConcurrency > liveList.length)
-          ? liveList.length
-          : i + auditConcurrency;
-      final chunk = liveList.sublist(i, end);
-
-      final devices = await Future.wait(chunk.map((live) => _auditLiveHost(
-            live: live,
-            gatewayIp: gatewayIp,
-            isLocalPhone: live.ip == localIp,
-            localPhoneName: localPhoneModel,
-            perPortTimeoutMs: auditTimeoutMs,
-            multicastHint: multicastHints[live.ip],
-          )));
-
-      for (final dev in devices) {
-        discovered.add(_hydrateSavedMetadata(dev));
-      }
-
-      onProgress?.call(ScannerProgress(
-        completedHosts: targetIps.length +
-            ((end / (liveList.isEmpty ? 1 : liveList.length)) * 20).round(),
-        totalHosts: totalSteps,
-        currentScanningIp: chunk.last.ip,
-        devicesFound: discovered.length,
-        isCancelled: _isScanCancelled,
-      ));
-    }
-
-    discovered.sort((a, b) {
-      if (a.category == DeviceCategory.gateway &&
-          b.category != DeviceCategory.gateway) return -1;
-      if (b.category == DeviceCategory.gateway &&
-          a.category != DeviceCategory.gateway) return 1;
-      if (a.hasIssues && !b.hasIssues) return -1;
-      if (!a.hasIssues && b.hasIssues) return 1;
-      if (a.hasIssues &&
-          b.hasIssues &&
-          a.riskScoreDeduction != b.riskScoreDeduction) {
-        return b.riskScoreDeduction.compareTo(a.riskScoreDeduction);
-      }
-      return compareIps(a.ip, b.ip);
-    });
-
-    return discovered;
   }
 
   Future<_LivenessResult> _checkHostAlive({
@@ -451,31 +581,41 @@ class ScannerService {
     int bestRtt = 0;
     final openWake = <int>{};
 
-    await Future.wait(_wakePorts.map((port) async {
-      final sw = Stopwatch()..start();
-      try {
-        final socket = await Socket.connect(
-          ip,
-          port,
-          timeout: Duration(milliseconds: timeoutMs),
-        );
-        sw.stop();
-        socket.destroy();
-        alive = true;
-        openWake.add(port);
-        if (bestRtt == 0 || sw.elapsedMilliseconds < bestRtt) {
-          bestRtt = sw.elapsedMilliseconds;
-        }
-      } catch (e) {
-        sw.stop();
-        if (isAliveFromSocketError(e)) {
+    Future<void> probePortList(List<int> ports, int limitMs) async {
+      await Future.wait(ports.map((port) async {
+        final sw = Stopwatch()..start();
+        try {
+          final socket = await Socket.connect(
+            ip,
+            port,
+            timeout: Duration(milliseconds: limitMs),
+          );
+          sw.stop();
+          socket.destroy();
           alive = true;
+          openWake.add(port);
           if (bestRtt == 0 || sw.elapsedMilliseconds < bestRtt) {
-            bestRtt = sw.elapsedMilliseconds < 1 ? 1 : sw.elapsedMilliseconds;
+            bestRtt = sw.elapsedMilliseconds;
+          }
+        } catch (e) {
+          sw.stop();
+          if (isAliveFromSocketError(e)) {
+            alive = true;
+            if (bestRtt == 0 || sw.elapsedMilliseconds < bestRtt) {
+              bestRtt =
+                  sw.elapsedMilliseconds < 1 ? 1 : sw.elapsedMilliseconds;
+            }
           }
         }
-      }
-    }));
+      }));
+    }
+
+    // Step 1: 2-port ARP primer (keeps Linux unres_qlen <= 3 packets so SYNs aren't tail-dropped)
+    await probePortList(_primerPorts, timeoutMs ~/ 2 < 240 ? 240 : timeoutMs ~/ 2);
+    // Step 2: Secondary wake ports (now travels over resolved unicast ARP if host is online)
+    if (!alive) {
+      await probePortList(_wakePorts, timeoutMs);
+    }
 
     return _LivenessResult(
       ip: ip,

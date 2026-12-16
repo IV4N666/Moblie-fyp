@@ -1,0 +1,119 @@
+import 'dart:io';
+import 'package:flutter/services.dart';
+
+/// Bridges to native Android Wi-Fi MulticastLock, TRANSPORT_WIFI binding, NsdManager,
+/// LinkProperties CIDR inspection, in-process ICMP/UDP-33434 probes, and Kernel L2 ARP Oracle.
+/// Degrades gracefully to no-ops on desktop / widget test environments.
+class AndroidLanBridge {
+  static const MethodChannel _channel = MethodChannel('wifi_guardian/lan');
+
+  static Future<Map<String, dynamic>?> beginLanScan() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _channel
+          .invokeMethod<Map<Object?, Object?>>('beginLanScan')
+          .timeout(const Duration(milliseconds: 800));
+      return res?.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> endLanScan() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel
+          .invokeMethod('endLanScan')
+          .timeout(const Duration(milliseconds: 500));
+    } catch (_) {}
+  }
+
+  static Future<void> cancelLanScan() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel
+          .invokeMethod('cancelLanScan')
+          .timeout(const Duration(milliseconds: 300));
+    } catch (_) {}
+  }
+
+  static Future<Map<String, dynamic>?> getWifiLinkInfo() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _channel
+          .invokeMethod<Map<Object?, Object?>>('getWifiLinkInfo')
+          .timeout(const Duration(milliseconds: 500));
+      return res?.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Map<String, String>> getNsdHosts() async {
+    if (!Platform.isAndroid) return const {};
+    try {
+      final res = await _channel
+          .invokeMethod<Map<Object?, Object?>>('getNsdHosts')
+          .timeout(const Duration(milliseconds: 500));
+      if (res == null) return const {};
+      return res.map((k, v) => MapEntry(k.toString(), v?.toString() ?? ''));
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<Map<String, int>> fastIcmpAndUdpSweep(
+    List<String> ips, {
+    int timeoutMs = 520,
+  }) async {
+    if (!Platform.isAndroid || ips.isEmpty) return const {};
+    try {
+      final res = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'fastIcmpAndUdpSweep',
+        {'ips': ips, 'timeoutMs': timeoutMs},
+      ).timeout(Duration(milliseconds: ips.length * 8 + timeoutMs + 2500));
+      if (res == null) return const {};
+      return res.map(
+        (k, v) => MapEntry(k.toString(), (v is num) ? v.toInt() : 5),
+      );
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Non-root Android 11-15 Kernel L2 ARP Oracle (`EHOSTUNREACH` vs `SocketTimeoutException`).
+  /// Returns `{direct: {ip: rttMs}, stealth: {ip: rttMs}}`.
+  static Future<({Map<String, int> direct, Map<String, int> stealth})>
+      arpStealthSweep(
+    List<String> ips, {
+    int timeoutMs = 3650,
+  }) async {
+    if (!Platform.isAndroid || ips.isEmpty) {
+      return (direct: const <String, int>{}, stealth: const <String, int>{});
+    }
+    try {
+      final res = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'arpStealthSweep',
+        {'ips': ips, 'timeoutMs': timeoutMs},
+      ).timeout(Duration(milliseconds: ips.length * 16 + timeoutMs + 3000));
+      if (res == null) {
+        return (direct: const <String, int>{}, stealth: const <String, int>{});
+      }
+      Map<String, int> parseMap(Object? raw) {
+        if (raw is Map) {
+          return raw.map(
+            (k, v) => MapEntry(k.toString(), (v is num) ? v.toInt() : 15),
+          );
+        }
+        return const {};
+      }
+
+      return (
+        direct: parseMap(res['direct']),
+        stealth: parseMap(res['stealth']),
+      );
+    } catch (_) {
+      return (direct: const <String, int>{}, stealth: const <String, int>{});
+    }
+  }
+}

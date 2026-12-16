@@ -186,6 +186,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       subnetPrefix: ctx.subnetPrefix,
       localIp: ctx.localIp,
       gatewayIp: ctx.gatewayIp,
+      networkContext: ctx,
       onProgress: (progress) {
         if (mounted) {
           setState(() {
@@ -717,8 +718,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               const SizedBox(height: 2),
                               Text(
                                 isZh
-                                    ? '本机 IP: ${_networkContext?.localIp ?? '...'} • 网段 ${_networkContext?.subnetPrefix ?? '...'}.0/24'
-                                    : 'Your Device: ${_networkContext?.localIp ?? '...'} • Subnet ${_networkContext?.subnetPrefix ?? '...'}.0/24',
+                                    ? '本机 IP: ${_networkContext?.localIp ?? '...'} • 网段 ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}'
+                                    : 'Your Device: ${_networkContext?.localIp ?? '...'} • Subnet ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}',
                                 style: TextStyle(
                                     fontSize: 11.5,
                                     color: Colors.grey.shade700),
