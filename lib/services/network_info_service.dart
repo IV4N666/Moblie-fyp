@@ -8,6 +8,10 @@ class NetworkContext {
   final String gatewayIp;    // e.g. 192.168.0.1
   final String wifiSsid;
   final int prefixLength;    // e.g. 24 (/24), 22 (/22 Deco/Eero mesh), 28 (hotspot)
+  final int? frequencyMhz;   // e.g. 2437 (2.4 GHz), 5180 (5 GHz), 6115 (6 GHz)
+  final int? linkSpeedMbps;  // e.g. 866 Mbps
+  final int? rssiDbm;        // e.g. -52 dBm
+  final List<String> dnsServers;
 
   NetworkContext({
     required this.localIp,
@@ -15,7 +19,30 @@ class NetworkContext {
     required this.gatewayIp,
     required this.wifiSsid,
     this.prefixLength = 24,
+    this.frequencyMhz,
+    this.linkSpeedMbps,
+    this.rssiDbm,
+    this.dnsServers = const [],
   });
+
+  static String? frequencyMhzToBand(int? mhz) {
+    if (mhz == null || mhz <= 0) return null;
+    if (mhz >= 2400 && mhz <= 2500) return '2.4 GHz';
+    if (mhz >= 5150 && mhz <= 5895) return '5 GHz';
+    if (mhz >= 5925 && mhz <= 7125) return '6 GHz';
+    return null;
+  }
+
+  String? get wifiBandLabel => frequencyMhzToBand(frequencyMhz);
+
+  String? get radioSummaryLabel {
+    final band = wifiBandLabel;
+    if (band == null) return null;
+    if (linkSpeedMbps != null && linkSpeedMbps! > 0) {
+      return '$band • $linkSpeedMbps Mbps';
+    }
+    return band;
+  }
 
   static int? ipToInt(String ip) {
     final p = ip.split('.');
@@ -103,6 +130,10 @@ class NetworkInfoService {
     String? gatewayIp;
     String? submask;
     int? nativePrefixLen;
+    int? freqMhz;
+    int? linkSpeed;
+    int? rssi;
+    List<String> dnsServers = const [];
 
     // 1. Prefer Android ConnectivityManager LinkProperties (works with ZERO Location permission!)
     final linkInfo = await AndroidLanBridge.getWifiLinkInfo();
@@ -110,9 +141,22 @@ class NetworkInfoService {
       final lip = linkInfo['localIp']?.toString();
       final gw = linkInfo['gatewayIp']?.toString();
       final plen = linkInfo['prefixLength'];
+      final f = linkInfo['frequencyMhz'];
+      final ls = linkInfo['linkSpeedMbps'];
+      final r = linkInfo['rssiDbm'];
+      final rawDns = linkInfo['dnsServers'];
       if (lip != null && isPrivateLanIpv4(lip)) wifiIp = lip;
       if (gw != null && isPrivateLanIpv4(gw)) gatewayIp = gw;
       if (plen is int && plen >= 16 && plen <= 30) nativePrefixLen = plen;
+      if (f is int && f > 0) freqMhz = f;
+      if (ls is int && ls > 0) linkSpeed = ls;
+      if (r is int && r < 0 && r > -120) rssi = r;
+      if (rawDns is List) {
+        dnsServers = rawDns
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
     }
 
     try {
@@ -157,6 +201,10 @@ class NetworkInfoService {
       subnetPrefix: prefix,
       gatewayIp: resolvedGateway,
       prefixLength: prefixLen,
+      frequencyMhz: freqMhz,
+      linkSpeedMbps: linkSpeed,
+      rssiDbm: rssi,
+      dnsServers: dnsServers,
       wifiSsid: (wifiName != null &&
               wifiName.isNotEmpty &&
               wifiName != '<unknown ssid>')
@@ -196,6 +244,25 @@ class NetworkInfoService {
       return h;
     }
     return RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(h) ? h : null;
+  }
+
+  /// Defensive Home Policy: permits only RFC 1918 private LAN IPs, loopback, or local mDNS/LAN hostnames
+  /// so diagnostic tools cannot be misused against external public Internet servers.
+  static bool isAllowedLocalTarget(String host) {
+    final normalized = normalizeTargetHost(host);
+    if (normalized == null) return false;
+    final lower = normalized.toLowerCase();
+    if (lower == 'localhost' || lower == '127.0.0.1') return true;
+    final isIpv4 = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(lower);
+    if (isIpv4) return isPrivateLanIpv4(lower);
+    if (lower.endsWith('.local') ||
+        lower.endsWith('.lan') ||
+        lower.endsWith('.home') ||
+        lower.endsWith('.internal')) {
+      return true;
+    }
+    // Single-label local LAN hostnames (e.g. "router", "nas") have no dot
+    return !lower.contains('.');
   }
 
   static int scoreInterfaceName(String name, String ip) {

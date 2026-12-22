@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../models/device_model.dart';
 import '../../services/anomaly_detection_service.dart';
 import '../../services/app_settings_service.dart';
+import '../../services/local_ai_service.dart';
 
 class AnomalyDetectionScreen extends StatelessWidget {
   final List<DiscoveredDevice> devices;
@@ -104,6 +105,27 @@ class AnomalyDetectionScreen extends StatelessWidget {
                     height: 1.4,
                   ),
                 ),
+                if (isExpert && LocalAiForest.isLoaded) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.18),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      isZh
+                          ? '🤖 端侧离线随机森林 AI 已启用（${LocalAiForest.treeCount} 棵决策树 • 0 云端上传）'
+                          : '🤖 On-Device Random Forest AI Active (${LocalAiForest.treeCount} trees • 100% Offline)',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -289,6 +311,45 @@ class AnomalyDetectionScreen extends StatelessWidget {
                         valueColor: AlwaysStoppedAnimation<Color>(statusColor),
                       ),
                     ),
+                    if (profile.mlTopDrivers.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        isZh ? 'AI 判分关键诱因：' : 'Key AI Risk Drivers:',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: softBrown,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: profile.mlTopDrivers.map((d) {
+                          final pct = (d.share * 100).round();
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: statusBg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                  color: statusColor.withOpacity(0.28)),
+                            ),
+                            child: Text(
+                              isExpert
+                                  ? '${d.localizedLabel(isZh)} ($pct%)'
+                                  : d.localizedLabel(isZh),
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: statusColor,
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
                     const SizedBox(height: 10),
 
                     if (profile.findings.isNotEmpty) ...[
@@ -345,6 +406,37 @@ class AnomalyDetectionScreen extends StatelessWidget {
                           ),
                         ),
                       ),
+                    if (profile.anomalyScore >= 0.20) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: warmCream,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFEAE2DC)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.lightbulb_outline_rounded,
+                                size: 16, color: primaryWarm),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${isZh ? "小白建议操作：" : "What to do now: "}${profile.recommendedAction(isZh)}',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  height: 1.4,
+                                  color: deepMocha,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

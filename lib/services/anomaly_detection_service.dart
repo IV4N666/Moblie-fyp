@@ -1,4 +1,6 @@
+import 'dart:math';
 import '../models/device_model.dart';
+import 'local_ai_service.dart';
 
 enum AnomalySeverity { normal, low, suspicious, critical }
 
@@ -29,12 +31,18 @@ class DeviceAnomalyProfile {
   final double anomalyScore; // 0.0 (Normal) to 1.0 (Highly Anomalous)
   final List<AnomalyFinding> findings;
   final String featureVectorSummary;
+  final double? mlConfidence;
+  final bool usedOnDeviceMl;
+  final List<AiFeatureContribution> mlTopDrivers;
 
   const DeviceAnomalyProfile({
     required this.device,
     required this.anomalyScore,
     required this.findings,
     required this.featureVectorSummary,
+    this.mlConfidence,
+    this.usedOnDeviceMl = false,
+    this.mlTopDrivers = const [],
   });
 
   bool get isAnomalous => anomalyScore >= 0.4;
@@ -44,6 +52,49 @@ class DeviceAnomalyProfile {
     if (anomalyScore >= 0.40) return 'SUSPICIOUS DEVIATION';
     if (anomalyScore >= 0.20) return 'MINOR VARIANCE';
     return 'BASELINE NORMAL';
+  }
+
+  /// Plain-language, beginner-safe next action covering all 8 household device roles.
+  String recommendedAction(bool isZh) {
+    if (anomalyScore < 0.20) {
+      return isZh
+          ? '状态正常，保持设备系统定期更新即可。'
+          : 'Looks normal. Just keep the device software updated.';
+    }
+    switch (device.category) {
+      case DeviceCategory.smartCamera:
+        return isZh
+            ? '1. 在摄像头官方 App 中关闭远程调试/Telnet 并升级固件；2. 改掉默认密码，尽量连到路由器“访客 Wi-Fi”。'
+            : '1. Open the camera app to update firmware and disable Telnet/remote debug; 2. Change the default password and move it to Guest Wi-Fi.';
+      case DeviceCategory.gateway:
+        return isZh
+            ? '1. 浏览器打开路由器后台关闭 UPnP 与外网远程管理；2. 改用强管理员密码并优先使用 HTTPS 登录。'
+            : '1. Sign in to your router admin page to disable UPnP and remote WAN admin; 2. Use a strong admin password and HTTPS.';
+      case DeviceCategory.iotDevice:
+        return isZh
+            ? '1. 在品牌官方 App 中检查最新固件；2. 若平时很少用到该智能家电，建议拔电或放进访客 Wi-Fi 隔离。'
+            : '1. Check the brand app for a firmware update; 2. If rarely used, unplug it or isolate it on your router Guest Wi-Fi.';
+      case DeviceCategory.printer:
+        return isZh
+            ? '1. 在打印机网页设置中关闭未加密的旧管理口或设置管理员密码；2. 不使用时可关闭电源。'
+            : '1. Set an admin password in the printer settings and disable unused legacy ports; 2. Power it off when not needed.';
+      case DeviceCategory.computer:
+        return isZh
+            ? '1. 在电脑系统设置中关闭不需要的“远程桌面 / 文件共享”；2. 确认系统防火墙已开启。'
+            : '1. Turn off unused Remote Desktop or file sharing in OS settings; 2. Confirm your computer firewall is turned ON.';
+      case DeviceCategory.phoneOrTablet:
+        return isZh
+            ? '1. 检查手机是否安装了来历不明的远程控制/代理 App；2. 升级到最新手机系统版本。'
+            : '1. Check for unfamiliar remote-control or proxy apps on this device; 2. Install the latest OS security update.';
+      case DeviceCategory.entertainment:
+        return isZh
+            ? '1. 在电视/盒子设置中关闭“ADB 调试”或远程管理；2. 更新系统固件并仅安装官方应用。'
+            : '1. Turn off developer/ADB debugging in TV settings; 2. Keep firmware updated and install official apps only.';
+      case DeviceCategory.unknown:
+        return isZh
+            ? '先问一下家人是不是新连的手机/电脑；如果确认不认识，立刻修改家庭 Wi-Fi 密码即可将其踢出网络。'
+            : 'Ask family members if this is their new device. If nobody recognizes it, change your Wi-Fi password to remove it immediately.';
+    }
   }
 }
 
@@ -236,15 +287,24 @@ class AnomalyDetectionService {
       riskAccumulator += 0.20;
     }
 
-    final finalAnomalyScore = riskAccumulator.clamp(0.0, 1.0);
+    final ruleScore = riskAccumulator.clamp(0.0, 1.0);
+    final ml = LocalAiForest.predict(device);
+    final finalAnomalyScore = ml != null
+        ? max(ruleScore, (ruleScore * 0.65) + (ml.anomalyScore * 0.35))
+            .clamp(0.0, 1.0)
+        : ruleScore;
     final featureSummary =
-        'vec=[role:${device.category.name}, open:${device.openPorts.length}, cleartext:$insecurePorts, rtt:${device.responseTimeMs}ms, trusted:${device.isTrusted ? 1 : 0}]';
+        'vec=[role:${device.category.name}, open:${device.openPorts.length}, cleartext:$insecurePorts, rtt:${device.responseTimeMs}ms, trusted:${device.isTrusted ? 1 : 0}]'
+        '${ml != null ? " • RF-AI:${(ml.anomalyScore * 100).round()}% (conf ${(ml.confidence * 100).round()}%)" : ""}';
 
     return DeviceAnomalyProfile(
       device: device,
       anomalyScore: finalAnomalyScore,
       findings: findings,
       featureVectorSummary: featureSummary,
+      mlConfidence: ml?.confidence,
+      usedOnDeviceMl: ml != null,
+      mlTopDrivers: ml?.topDrivers ?? const [],
     );
   }
 

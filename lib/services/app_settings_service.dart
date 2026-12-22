@@ -35,14 +35,32 @@ class AppSettingsService extends ChangeNotifier {
 
   AppOperationMode _mode = AppOperationMode.normal;
   bool _isChinese = false;
+  bool _hasAcceptedTerms = false;
+  bool _watchdogEnabled = false;
   int _portScanTimeoutMs = 320;
   int _maxParallelSockets = 20;
 
   AppOperationMode get mode => _mode;
   bool get isExpertMode => _mode == AppOperationMode.expert;
   bool get isChinese => _isChinese;
+  bool get hasAcceptedTerms => _hasAcceptedTerms;
+  bool get watchdogEnabled => _watchdogEnabled;
   int get portScanTimeoutMs => _portScanTimeoutMs;
   int get maxParallelSockets => _maxParallelSockets;
+
+  void acceptTerms() {
+    if (_hasAcceptedTerms) return;
+    _hasAcceptedTerms = true;
+    _saveToDisk();
+    notifyListeners();
+  }
+
+  void setWatchdogEnabled(bool enabled) {
+    if (_watchdogEnabled == enabled) return;
+    _watchdogEnabled = enabled;
+    _saveToDisk();
+    notifyListeners();
+  }
 
   void toggleMode() {
     _mode = _mode == AppOperationMode.normal
@@ -65,9 +83,15 @@ class AppSettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void resetForTesting({bool isChinese = false, AppOperationMode mode = AppOperationMode.normal}) {
+  void resetForTesting({
+    bool isChinese = false,
+    AppOperationMode mode = AppOperationMode.normal,
+    bool hasAcceptedTerms = true,
+  }) {
     _isChinese = isChinese;
     _mode = mode;
+    _hasAcceptedTerms = hasAcceptedTerms;
+    _watchdogEnabled = false;
     _portScanTimeoutMs = 320;
     _maxParallelSockets = 20;
     notifyListeners();
@@ -82,6 +106,8 @@ class AppSettingsService extends ChangeNotifier {
           ? AppOperationMode.expert
           : AppOperationMode.normal;
       _isChinese = data['isChinese'] as bool? ?? false;
+      _hasAcceptedTerms = data['hasAcceptedTerms'] as bool? ?? false;
+      _watchdogEnabled = data['watchdogEnabled'] as bool? ?? false;
       _portScanTimeoutMs =
           (data['portScanTimeoutMs'] as int? ?? 320).clamp(80, 1000);
       _maxParallelSockets =
@@ -95,6 +121,8 @@ class AppSettingsService extends ChangeNotifier {
       file.writeAsStringSync(jsonEncode({
         'mode': _mode == AppOperationMode.expert ? 'expert' : 'normal',
         'isChinese': _isChinese,
+        'hasAcceptedTerms': _hasAcceptedTerms,
+        'watchdogEnabled': _watchdogEnabled,
         'portScanTimeoutMs': _portScanTimeoutMs,
         'maxParallelSockets': _maxParallelSockets,
       }));

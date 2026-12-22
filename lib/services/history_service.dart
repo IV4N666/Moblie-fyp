@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../models/device_model.dart';
 import 'app_settings_service.dart';
 
 class AuditHistoryEntry {
@@ -34,6 +35,56 @@ class AuditHistoryEntry {
       );
 }
 
+class KnownDeviceSnapshot {
+  final String ip;
+  final String displayName;
+  final List<int> insecurePorts;
+  final DateTime lastSeen;
+
+  const KnownDeviceSnapshot({
+    required this.ip,
+    required this.displayName,
+    required this.insecurePorts,
+    required this.lastSeen,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'ip': ip,
+        'displayName': displayName,
+        'insecurePorts': insecurePorts,
+        'lastSeen': lastSeen.toIso8601String(),
+      };
+
+  factory KnownDeviceSnapshot.fromJson(Map<String, dynamic> json) =>
+      KnownDeviceSnapshot(
+        ip: json['ip'] as String,
+        displayName: json['displayName'] as String? ?? 'Device',
+        insecurePorts: (json['insecurePorts'] as List<dynamic>? ?? const [])
+            .map((e) => int.tryParse(e.toString()))
+            .whereType<int>()
+            .toList(),
+        lastSeen: DateTime.tryParse(json['lastSeen']?.toString() ?? '') ??
+            DateTime.now(),
+      );
+}
+
+/// Anti-piggybacking diff between the current Wi-Fi scan and the saved home device baseline
+class ScanDiffResult {
+  final bool isFirstBaseline;
+  final Set<String> newUntrustedIps;
+  final List<String> offlineDeviceNames;
+  final List<String> newlyExposedPortAlerts;
+
+  const ScanDiffResult({
+    required this.isFirstBaseline,
+    required this.newUntrustedIps,
+    required this.offlineDeviceNames,
+    required this.newlyExposedPortAlerts,
+  });
+
+  bool get hasNewStrangers => newUntrustedIps.isNotEmpty;
+}
+
 class HistoryService {
   static final HistoryService _instance = HistoryService._internal();
   factory HistoryService() => _instance;
@@ -45,6 +96,7 @@ class HistoryService {
   final Map<String, String> _customAliases = {};
   final Set<String> _trustedIps = {};
   final Map<String, Set<int>> _completedSteps = {};
+  final Map<String, KnownDeviceSnapshot> _knownBaseline = {};
 
   List<AuditHistoryEntry> get history => List.unmodifiable(_history);
 
@@ -71,6 +123,82 @@ class HistoryService {
       _history.removeRange(0, _history.length - 50);
     }
     _saveToDisk();
+  }
+
+  /// Compares current scan against saved home baseline to flag newly joined strangers & newly opened risky ports
+  ScanDiffResult evaluateAndUpdateBaseline(
+    List<DiscoveredDevice> currentDevices, {
+    bool persistUpdate = true,
+  }) {
+    final isFirst = _knownBaseline.isEmpty;
+    final currentIps = currentDevices.map((d) => d.ip).toSet();
+    final newUntrusted = <String>{};
+    final offlineNames = <String>[];
+    final portAlerts = <String>[];
+
+    if (!isFirst) {
+      for (final dev in currentDevices) {
+        final prev = _knownBaseline[dev.ip];
+        if (prev == null && !dev.isTrusted && !_trustedIps.contains(dev.ip)) {
+          newUntrusted.add(dev.ip);
+        } else if (prev != null) {
+          final currentInsecure =
+              dev.openPorts.where((p) => !p.isSecure).map((p) => p.port).toSet();
+          final newlyOpened = currentInsecure.difference(prev.insecurePorts.toSet());
+          if (newlyOpened.isNotEmpty) {
+            portAlerts.add(
+              '${dev.displayName} (${dev.ip}): +port ${newlyOpened.join(', ')}',
+            );
+          }
+        }
+      }
+
+      for (final entry in _knownBaseline.values) {
+        if (!currentIps.contains(entry.ip)) {
+          offlineNames.add('${entry.displayName} (${entry.ip})');
+        }
+      }
+    }
+
+    if (persistUpdate && currentDevices.isNotEmpty) {
+      final now = DateTime.now();
+      for (final dev in currentDevices) {
+        _knownBaseline[dev.ip] = KnownDeviceSnapshot(
+          ip: dev.ip,
+          displayName: dev.displayName,
+          insecurePorts:
+              dev.openPorts.where((p) => !p.isSecure).map((p) => p.port).toList(),
+          lastSeen: now,
+        );
+      }
+      _saveToDisk();
+    }
+
+    return ScanDiffResult(
+      isFirstBaseline: isFirst,
+      newUntrustedIps: newUntrusted,
+      offlineDeviceNames: offlineNames,
+      newlyExposedPortAlerts: portAlerts,
+    );
+  }
+
+  void trustAllDevices(List<DiscoveredDevice> devices) {
+    final now = DateTime.now();
+    for (final dev in devices) {
+      _trustedIps.add(dev.ip);
+      _knownBaseline[dev.ip] = KnownDeviceSnapshot(
+        ip: dev.ip,
+        displayName: dev.displayName,
+        insecurePorts:
+            dev.openPorts.where((p) => !p.isSecure).map((p) => p.port).toList(),
+        lastSeen: now,
+      );
+    }
+    _saveToDisk();
+  }
+
+  void resetBaselineForTesting() {
+    _knownBaseline.clear();
   }
 
   void setCustomAlias(String ip, String alias) {
@@ -152,6 +280,14 @@ class HistoryService {
               .toSet();
         }
       });
+
+      final baseline = data['knownBaseline'] as Map<String, dynamic>? ?? {};
+      _knownBaseline.clear();
+      baseline.forEach((k, v) {
+        if (v is Map<String, dynamic>) {
+          _knownBaseline[k] = KnownDeviceSnapshot.fromJson(v);
+        }
+      });
     } catch (_) {}
   }
 
@@ -162,12 +298,17 @@ class HistoryService {
       _completedSteps.forEach((k, v) {
         if (v.isNotEmpty) stepsJson[k] = v.toList()..sort();
       });
+      final baselineJson = <String, dynamic>{};
+      _knownBaseline.forEach((k, v) {
+        baselineJson[k] = v.toJson();
+      });
 
       file.writeAsStringSync(jsonEncode({
         'history': _history.map((e) => e.toJson()).toList(),
         'aliases': _customAliases,
         'trusted': _trustedIps.toList(),
         'completedSteps': stepsJson,
+        'knownBaseline': baselineJson,
       }));
     } catch (_) {}
   }

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../models/device_model.dart';
 import '../../models/security_model.dart';
+import '../../services/android_lan_bridge.dart';
+import '../../services/gateway_security_service.dart';
 import '../../services/network_info_service.dart';
 import '../../services/scanner_service.dart';
 import '../../services/security_scoring_service.dart';
@@ -14,6 +16,7 @@ import 'security_tips_screen.dart';
 import 'anomaly_detection_screen.dart';
 import 'expert_dashboard_view.dart';
 import 'hidden_camera_screen.dart';
+import 'scan_summary_screen.dart';
 
 enum DeviceFilter { all, risky, clean, gateway, cameras, iot }
 
@@ -39,6 +42,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _hasCompletedScan = false;
   bool _isDemoMode = false;
   NetworkAuditResult? _lastAuditResult;
+  ScanDiffResult? _lastDiff;
 
   // Search & Filter
   String _searchQuery = '';
@@ -76,6 +80,54 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _networkContext = ctx;
       });
     }
+  }
+
+  Future<bool> _showAuthorizedNetworkConsentDialog(bool isZh) async {
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            const Icon(Icons.verified_user_outlined, color: primaryWarm),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                isZh ? '家庭网络安全自检声明' : 'Authorized Home Network Notice',
+                style: const TextStyle(
+                    fontSize: 16, fontWeight: FontWeight.bold, color: deepMocha),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          isZh
+              ? '本应用仅用于检查您本人拥有或获得授权的私有家庭 Wi-Fi 安全隐患。\n\n• 100% 本地离线运行，绝不上传您的 Wi-Fi、IP 或设备信息；\n• 仅做无害防御自检，绝不执行密码破解或攻击行为。'
+              : 'Wi-Fi Security Guardian is a defensive self-check tool intended only for private home Wi-Fi networks you own or have permission to inspect.\n\n• 100% local on-device analysis — zero cloud upload;\n• Safe read-only checks — never performs brute-forcing or exploitation.',
+          style: TextStyle(
+              fontSize: 12.5, color: Colors.grey.shade800, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(isZh ? '取消' : 'Cancel',
+                style: const TextStyle(color: softBrown)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryWarm,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(isZh ? '我确认并开始体检' : 'I Agree & Scan',
+                style: const TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    return res == true;
   }
 
   Future<void> _requestLocationPermission() async {
@@ -161,6 +213,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _devices = demoDevices;
         _score = audit.overallScore;
         _lastAuditResult = audit;
+        _lastDiff = _historyService.evaluateAndUpdateBaseline(
+          demoDevices,
+          persistUpdate: false,
+        );
         _isScanning = false;
         _hasCompletedScan = true;
         _scanStatusText = isZh
@@ -168,6 +224,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
             : 'Audit complete. Found ${demoDevices.length} connected devices.';
       });
       return;
+    }
+
+    if (!_settingsService.hasAcceptedTerms) {
+      final agreed = await _showAuthorizedNetworkConsentDialog(isZh);
+      if (!agreed || !mounted) return;
+      _settingsService.acceptTerms();
     }
 
     final ctx = await _netInfoService.getCurrentNetworkContext();
@@ -218,18 +280,238 @@ class _DashboardScreenState extends State<DashboardScreen> {
       wifiSsid: ctx.wifiSsid,
     );
 
+    final diff = _historyService.evaluateAndUpdateBaseline(
+      results,
+      persistUpdate: true,
+    );
+    if (_settingsService.watchdogEnabled) {
+      AndroidLanBridge.syncWatchdogBaseline(
+        results.map((d) => d.ip).toList(),
+        isZh: isZh,
+      );
+    }
+
     if (mounted) {
       setState(() {
         _devices = results;
         _score = audit.overallScore;
         _lastAuditResult = audit;
+        _lastDiff = diff;
         _isScanning = false;
         _hasCompletedScan = true;
         _scanStatusText = isZh
             ? '扫描完成：共发现 ${results.length} 台在线设备。'
             : 'Scan completed. Found ${results.length} active devices.';
       });
+      if (!_isDemoMode && results.isNotEmpty) {
+        _openScanSummary();
+      }
     }
+  }
+
+  void _trustAllCurrentDevices() {
+    _historyService.trustAllDevices(_devices);
+    final updatedList = _devices.map((d) => d.copyWith(isTrusted: true)).toList();
+    final ctx = _networkContext;
+    final audit = SecurityScoringService.evaluateNetworkHealth(
+      subnet: ctx?.subnetPrefix ?? '192.168.1',
+      localIp: ctx?.localIp ?? '192.168.1.105',
+      gatewayIp: ctx?.gatewayIp ?? '192.168.1.1',
+      wifiSsid: _isDemoMode
+          ? 'Demo-SmartHome-WiFi'
+          : (ctx?.wifiSsid ?? 'Home Wi-Fi'),
+      devices: updatedList,
+    );
+    setState(() {
+      _devices = updatedList;
+      _score = audit.overallScore;
+      _lastAuditResult = audit;
+      _lastDiff = const ScanDiffResult(
+        isFirstBaseline: false,
+        newUntrustedIps: {},
+        offlineDeviceNames: [],
+        newlyExposedPortAlerts: [],
+      );
+    });
+  }
+
+  void _openScanSummary() {
+    final audit = _lastAuditResult;
+    if (audit == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ScanSummaryScreen(
+          auditResult: audit,
+          devices: _devices,
+          networkContext: _networkContext,
+          diffResult: _lastDiff,
+          previousScore: _historyService.previousAudit?.score,
+          isDemoMode: _isDemoMode,
+          onDeviceUpdated: _handleDeviceUpdated,
+          onTrustAll: _trustAllCurrentDevices,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleBackgroundWatchdog() async {
+    final isZh = _settingsService.isChinese;
+    final next = !_settingsService.watchdogEnabled;
+    if (next) {
+      try {
+        await Permission.notification.request();
+      } catch (_) {}
+    }
+    final knownIps = _devices.map((d) => d.ip).toList();
+    await AndroidLanBridge.setWatchdogEnabled(
+      next,
+      intervalHours: 6,
+      knownIps: knownIps,
+      isZh: isZh,
+    );
+    _settingsService.setWatchdogEnabled(next);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          next
+              ? (isZh
+                  ? '已开启后台定时防蹭网守护（每 6 小时静默巡检，发现新陌生设备立即通知）'
+                  : 'Background Watchdog enabled (quiet Wi-Fi check every 6h with new-device alerts).')
+              : (isZh
+                  ? '已关闭后台定时防蹭网巡检'
+                  : 'Background Watchdog disabled.'),
+        ),
+        backgroundColor: next ? const Color(0xFF2D6A4F) : primaryWarm,
+      ),
+    );
+  }
+
+  Future<void> _openGatewaySecuritySheet() async {
+    final isZh = _settingsService.isChinese;
+    final gw = _networkContext?.gatewayIp ?? '192.168.1.1';
+    final dns = _networkContext?.dnsServers ?? const <String>[];
+    final future = _isDemoMode
+        ? Future.value(GatewaySecurityService.demoReport(gw))
+        : GatewaySecurityService.runCheck(gatewayIp: gw, dnsServers: dns);
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+        child: FutureBuilder<GatewaySecurityReport>(
+          future: future,
+          builder: (context, snap) {
+            if (!snap.hasData) {
+              return SizedBox(
+                height: 150,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const CircularProgressIndicator(color: primaryWarm),
+                    const SizedBox(height: 12),
+                    Text(
+                      isZh
+                          ? '正在检测路由器 HTTPS 加密与 DNS 防劫持...'
+                          : 'Checking router HTTPS encryption & DNS hijack...',
+                      style: const TextStyle(color: deepMocha, fontSize: 13),
+                    ),
+                  ],
+                ),
+              );
+            }
+            final r = snap.data!;
+            final adminBad =
+                r.adminStatus == GatewayAdminStatus.httpCleartextOnly;
+            final dnsBad = r.dnsStatus == DnsSecurityStatus.hijackDetected ||
+                r.dnsStatus == DnsSecurityStatus.unknownExternal;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      r.hasRisk
+                          ? Icons.gpp_maybe_outlined
+                          : Icons.verified_user_outlined,
+                      color: r.hasRisk
+                          ? const Color(0xFFD97706)
+                          : const Color(0xFF2D6A4F),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        isZh
+                            ? '网关 HTTPS 与 DNS 防劫持自检'
+                            : 'Gateway HTTPS & DNS Self-Check',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: deepMocha,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, color: softBrown),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    adminBad ? Icons.lock_open_rounded : Icons.lock_outline,
+                    color: adminBad
+                        ? const Color(0xFFC53030)
+                        : const Color(0xFF2D6A4F),
+                  ),
+                  title: Text(
+                    isZh
+                        ? '路由器管理后台 (${r.gatewayIp})'
+                        : 'Router Admin Portal (${r.gatewayIp})',
+                    style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                        color: deepMocha),
+                  ),
+                  subtitle: Text(
+                    r.adminSummary(isZh),
+                    style: const TextStyle(fontSize: 12, height: 1.35),
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    dnsBad ? Icons.warning_amber_rounded : Icons.dns_outlined,
+                    color: dnsBad
+                        ? const Color(0xFFC53030)
+                        : const Color(0xFF2D6A4F),
+                  ),
+                  title: Text(
+                    isZh ? 'DNS 劫持与解析器自检' : 'DNS Hijack & Resolver Check',
+                    style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                        color: deepMocha),
+                  ),
+                  subtitle: Text(
+                    '${r.dnsSummary(isZh)}${r.dnsServers.isNotEmpty ? "\nDNS: ${r.dnsServers.join(', ')}" : ""}',
+                    style: const TextStyle(fontSize: 12, height: 1.35),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
   }
 
   void _cancelCurrentScan() {
@@ -718,8 +1000,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               const SizedBox(height: 2),
                               Text(
                                 isZh
-                                    ? '本机 IP: ${_networkContext?.localIp ?? '...'} • 网段 ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}'
-                                    : 'Your Device: ${_networkContext?.localIp ?? '...'} • Subnet ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}',
+                                    ? '本机 IP: ${_networkContext?.localIp ?? '...'} • ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}${_networkContext?.radioSummaryLabel != null ? " • ${_networkContext!.radioSummaryLabel}" : ""}'
+                                    : 'Your Device: ${_networkContext?.localIp ?? '...'} • ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}${_networkContext?.radioSummaryLabel != null ? " • ${_networkContext!.radioSummaryLabel}" : ""}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                     fontSize: 11.5,
                                     color: Colors.grey.shade700),
@@ -867,6 +1151,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                   ],
                   const SizedBox(height: 16),
+
+                  if (!_hasCompletedScan && !_isScanning) ...[
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: warmCream,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: const Color(0xFFEAE2DC)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.tips_and_updates_outlined,
+                                  size: 18, color: primaryWarm),
+                              const SizedBox(width: 8),
+                              Text(
+                                isZh
+                                    ? '第一次使用？3 步完成家庭 Wi-Fi 体检'
+                                    : 'New here? 3 simple steps to check your Wi-Fi',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: deepMocha,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            isZh
+                                ? '1. 点击上方「一键扫描」自动找出家里所有联网设备（纯本地，不上传数据）。\n2. 扫描后会自动弹出总结页，标红的设备就是最需要处理的安全隐患或陌生蹭网设备。\n3. 点进任意风险设备，按大白话步骤勾选修复后点「重新检测」，分数立刻上升。'
+                                : '1. Tap "Scan Home Wi-Fi Devices" above (100% local on your phone, zero cloud upload).\n2. Review the automatic Visual Checkup Summary to spot risky or new unknown devices.\n3. Tap any flagged device, follow the plain-English checklist, and tap Re-Check to raise your score.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.45,
+                              color: Colors.grey.shade800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
 
                   // 🏡 FAMILY PRIORITY ACTION PLAN CARD (Plain-Language #1 Recommendation)
                   if (_hasCompletedScan && topPriority != null) ...[
@@ -1039,7 +1368,88 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _openGatewaySecuritySheet,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFF5D4037),
+                              side: const BorderSide(color: Color(0xFFD7CCC8)),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                            icon: const Icon(Icons.dns_outlined, size: 16),
+                            label: Text(
+                              isZh ? '网关与 DNS 自检' : 'Gateway & DNS',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _toggleBackgroundWatchdog,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: _settingsService.watchdogEnabled
+                                  ? const Color(0xFF2D6A4F)
+                                  : const Color(0xFF5D4037),
+                              backgroundColor: _settingsService.watchdogEnabled
+                                  ? const Color(0xFFEAF5EE)
+                                  : null,
+                              side: BorderSide(
+                                color: _settingsService.watchdogEnabled
+                                    ? const Color(0xFF95D5B2)
+                                    : const Color(0xFFD7CCC8),
+                              ),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                            icon: Icon(
+                              _settingsService.watchdogEnabled
+                                  ? Icons.notifications_active_outlined
+                                  : Icons.notifications_none_outlined,
+                              size: 16,
+                            ),
+                            label: Text(
+                              _settingsService.watchdogEnabled
+                                  ? (isZh ? '定时防蹭网：开' : 'Watchdog: ON')
+                                  : (isZh ? '定时防蹭网：关' : 'Watchdog: OFF'),
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _openScanSummary,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: primaryWarm,
+                          backgroundColor: warmCream,
+                          side: const BorderSide(color: Color(0xFFD7CCC8)),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                        ),
+                        icon: const Icon(Icons.summarize_outlined, size: 17),
+                        label: Text(
+                          isZh
+                              ? '查看可视化体检总结与防蹭网变动 →'
+                              : 'View Visual Checkup Summary →',
+                          style: const TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
                   ],
 
                   // Search Bar & Filter Chips
@@ -1229,6 +1639,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
+                              if (_lastDiff != null &&
+                                  _lastDiff!.newUntrustedIps
+                                      .contains(device.ip))
+                                Container(
+                                  margin: const EdgeInsets.only(left: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFDF2F2),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                        color: const Color(0xFFEF9A9A)),
+                                  ),
+                                  child: Text(
+                                    isZh ? '新接入' : 'NEW',
+                                    style: const TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFFC53030),
+                                    ),
+                                  ),
+                                ),
                               if (device.isTrusted)
                                 Container(
                                   margin: const EdgeInsets.only(left: 6),

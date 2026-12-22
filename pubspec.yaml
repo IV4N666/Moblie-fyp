@@ -31,3 +31,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icons/app_icon.png
+    - assets/models/iot_ai_forest.json

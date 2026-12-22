@@ -54,6 +54,17 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
       );
       return;
     }
+    if (!NetworkInfoService.isAllowedLocalTarget(host)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh
+              ? '合规安全限制：仅允许诊断家庭局域网内设备（192.168.x.x / 10.x.x.x / .local）。'
+              : 'Defensive Home Policy: Only private local Wi-Fi hosts (192.168.x.x / 10.x.x.x / .local) are permitted.'),
+          backgroundColor: Colors.red.shade800,
+        ),
+      );
+      return;
+    }
     _hostController.text = host;
 
     setState(() {

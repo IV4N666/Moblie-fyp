@@ -56,6 +56,15 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Static Analysis Gate (flutter analyze)
+        run: |
+          set -o pipefail
+          if ! flutter analyze --no-pub --no-fatal-infos 2>&1 | tee /tmp/analyze.log; then
+            ERR=$(grep -iE "(error|warning)" /tmp/analyze.log | head -n 15 | tr '\n' ' ')
+            echo "::error title=Flutter Analyze Gate Failed::${ERR}"
+            exit 1
+          fi
+
       - name: Run Smoke Tests
         run: |
           set -o pipefail
@@ -68,7 +77,7 @@ jobs:
       - name: Generate Custom App Launcher Icons
         run: dart run flutter_launcher_icons
 
-      - name: Build Android Release APK
+      - name: Build Android Release APK & Play Store App Bundle (AAB)
         run: |
           set -o pipefail
           if ! flutter build apk --release --no-tree-shake-icons 2>&1 | tee /tmp/apk.log; then
@@ -77,15 +86,29 @@ jobs:
             echo "::error title=APK Build Error::${ERR} || ${TAIL}"
             exit 1
           fi
+          if ! flutter build appbundle --release --no-tree-shake-icons 2>&1 | tee /tmp/aab.log; then
+            ERR=$(grep -iE "(error|exception|failure|went wrong)" /tmp/aab.log | head -n 15 | tr '\n' ' ')
+            TAIL=$(tail -n 18 /tmp/aab.log | tr '\n' ' ')
+            echo "::error title=AAB Build Error::${ERR} || ${TAIL}"
+            exit 1
+          fi
 
-      - name: Rename APK for Release
-        run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.apk
+      - name: Rename APK/AAB & Generate SHA-256 Checksums
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.apk
+          cp build/app/outputs/bundle/release/app-release.aab build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.aab
+          cd build/app/outputs/flutter-apk
+          sha256sum Wi-Fi-Security-Guardian-v1.0.0.apk Wi-Fi-Security-Guardian-v1.0.0.aab > Wi-Fi-Security-Guardian-v1.0.0.apk.sha256
+          cat Wi-Fi-Security-Guardian-v1.0.0.apk.sha256
 
-      - name: Upload APK Artifact
+      - name: Upload APK, AAB & Checksum Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Wi-Fi-Security-Guardian-APK
-          path: build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.apk
+          path: |
+            build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.apk
+            build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.aab
+            build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.apk.sha256
 
       - name: Auto Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -96,15 +119,19 @@ jobs:
           body: |
             ## 🛡️ Wi-Fi Security Guardian v1.0.0
             
-            Standalone local network security assessment mobile application for Android.
+            Standalone local network security assessment & anti-piggybacking mobile application for Android.
             
             ### 🎓 Key Academic & Technical Capabilities:
             - **5-Tier Qualitative Risk Classification** (Excellent, Good, Fair, Poor, Critical)
-            - **18 Curated IoT Vulnerabilities with Clear Fix Steps**
-            - **Unsupervised Behavioral Anomaly Detection**
-            - **Academic Testbed Demo Mode** (Safe demonstration on any network)
-            - **Standalone HTML & Markdown Audit Reports**
+            - **24-Tree On-Device Explainable Random Forest AI** (Trained in Google Colab, 99.0% Accuracy, 7.3 KB pure-JSON, 100% offline with Tree-Path Risk Drivers)
+            - **Wi-Fi 2.4 / 5 / 6 GHz Radio Telemetry & Anti-Piggybacking Baseline Diff + Scheduled Background Watchdog**
+            - **Gateway HTTPS Admin & RFC 2606 DNS Hijack Self-Check**
+            - **Store-Ready Privacy & Defensive Private-LAN Guard** (`PRIVACY_POLICY.md`, 0 cloud upload)
+            - **Standalone HTML, Markdown, CSV & JSON Audit Reports**
             
-            ### 📱 Download & Install:
-            Click `Wi-Fi-Security-Guardian-v1.0.0.apk` below to download and install directly on any Android phone or 64-bit emulator.
-          files: build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.apk
+            ### 📱 Download & Verify:
+            Download `Wi-Fi-Security-Guardian-v1.0.0.apk` below and verify integrity against `Wi-Fi-Security-Guardian-v1.0.0.apk.sha256`.
+          files: |
+            build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.apk
+            build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.aab
+            build/app/outputs/flutter-apk/Wi-Fi-Security-Guardian-v1.0.0.apk.sha256

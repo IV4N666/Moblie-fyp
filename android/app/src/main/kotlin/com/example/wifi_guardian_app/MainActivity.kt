@@ -1,5 +1,8 @@
 package com.example.wifi_guardian_app
 
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -77,6 +80,19 @@ class MainActivity : FlutterActivity() {
                     }
                     "getWifiLinkInfo" -> result.success(getWifiLinkInfo())
                     "getNsdHosts" -> result.success(HashMap(nsdHosts))
+                    "setWatchdogEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        val intervalHours = (call.argument<Int>("intervalHours") ?: 6).coerceIn(1, 24)
+                        val knownIps = call.argument<List<String>>("knownIps") ?: emptyList()
+                        val isZh = call.argument<Boolean>("isZh") ?: false
+                        result.success(configureWatchdog(enabled, intervalHours, knownIps, isZh))
+                    }
+                    "syncWatchdogBaseline" -> {
+                        val knownIps = call.argument<List<String>>("knownIps") ?: emptyList()
+                        val isZh = call.argument<Boolean>("isZh") ?: false
+                        saveWatchdogPrefs(knownIps, isZh)
+                        result.success(true)
+                    }
                     "fastIcmpAndUdpSweep" -> {
                         val ips = call.argument<List<String>>("ips") ?: emptyList()
                         val timeoutMs = call.argument<Int>("timeoutMs") ?: 500
@@ -197,10 +213,33 @@ class MainActivity : FlutterActivity() {
             val gw = lp.routes.firstOrNull {
                 it.isDefaultRoute && it.gateway is Inet4Address && !(it.gateway?.hostAddress ?: "").startsWith("0.")
             }?.gateway?.hostAddress
+
+            var freqMhz = 0
+            var linkSpeedMbps = 0
+            var rssiDbm = 0
+            try {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                @Suppress("DEPRECATION")
+                val wi = wm?.connectionInfo
+                if (wi != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        freqMhz = wi.frequency
+                    }
+                    linkSpeedMbps = wi.linkSpeed
+                    rssiDbm = wi.rssi
+                }
+            } catch (_: Exception) {}
+
+            val dnsList = lp.dnsServers.mapNotNull { it.hostAddress }
+
             mapOf(
                 "localIp" to (v4.address.hostAddress ?: ""),
                 "prefixLength" to v4.prefixLength,
-                "gatewayIp" to (gw ?: "")
+                "gatewayIp" to (gw ?: ""),
+                "frequencyMhz" to freqMhz,
+                "linkSpeedMbps" to linkSpeedMbps,
+                "rssiDbm" to rssiDbm,
+                "dnsServers" to dnsList
             )
         } catch (_: Exception) {
             null
@@ -328,6 +367,43 @@ class MainActivity : FlutterActivity() {
             0
         } finally {
             try { sock.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun saveWatchdogPrefs(knownIps: List<String>, isZh: Boolean) {
+        try {
+            val prefs = getSharedPreferences(WifiWatchdogJobService.PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putStringSet(WifiWatchdogJobService.KEY_KNOWN_IPS, knownIps.toSet())
+                .putBoolean(WifiWatchdogJobService.KEY_IS_ZH, isZh)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun configureWatchdog(
+        enabled: Boolean,
+        intervalHours: Int,
+        knownIps: List<String>,
+        isZh: Boolean
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false
+        saveWatchdogPrefs(knownIps, isZh)
+        val js = getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return false
+        if (!enabled) {
+            js.cancel(WifiWatchdogJobService.JOB_ID)
+            return true
+        }
+        return try {
+            val component = ComponentName(this, WifiWatchdogJobService::class.java)
+            val periodMs = intervalHours * 60L * 60L * 1000L
+            val info = JobInfo.Builder(WifiWatchdogJobService.JOB_ID, component)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+                .setPeriodic(periodMs)
+                .setPersisted(true)
+                .build()
+            js.schedule(info) == JobScheduler.RESULT_SUCCESS
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -7,9 +7,11 @@ import 'package:wifi_guardian_app/models/device_model.dart';
 import 'package:wifi_guardian_app/models/security_model.dart';
 import 'package:wifi_guardian_app/services/anomaly_detection_service.dart';
 import 'package:wifi_guardian_app/services/app_settings_service.dart';
+import 'package:wifi_guardian_app/services/gateway_security_service.dart';
 import 'package:wifi_guardian_app/services/hidden_camera_service.dart';
 import 'package:wifi_guardian_app/services/history_service.dart';
 import 'package:wifi_guardian_app/services/lan_identity_service.dart';
+import 'package:wifi_guardian_app/services/local_ai_service.dart';
 import 'package:wifi_guardian_app/services/network_info_service.dart';
 import 'package:wifi_guardian_app/services/ping_service.dart';
 import 'package:wifi_guardian_app/services/report_export_service.dart';
@@ -348,6 +350,137 @@ void main() {
           macAddress: '40:3F:8C:F9:17:2D'),
       'TP-Link Technologies',
     );
+
+    // Wi-Fi 2.4 / 5 / 6 GHz band & link speed telemetry formatting
+    expect(NetworkContext.frequencyMhzToBand(2437), '2.4 GHz');
+    expect(NetworkContext.frequencyMhzToBand(5180), '5 GHz');
+    expect(NetworkContext.frequencyMhzToBand(6115), '6 GHz');
+    final radioCtx = NetworkContext(
+      localIp: '192.168.0.196',
+      subnetPrefix: '192.168.0',
+      gatewayIp: '192.168.0.1',
+      wifiSsid: 'Home-5G',
+      frequencyMhz: 5180,
+      linkSpeedMbps: 866,
+    );
+    expect(radioCtx.radioSummaryLabel, '5 GHz • 866 Mbps');
+
+    // Anti-piggybacking baseline diff: flags newly joined untrusted host & newly opened risky port
+    final hist = HistoryService()..resetBaselineForTesting();
+    final baseDevices = [
+      const DiscoveredDevice(
+        ip: '192.168.0.1',
+        hostname: 'Unifi Router',
+        openPorts: [],
+        vulnerabilities: [],
+      ),
+    ];
+    final firstDiff = hist.evaluateAndUpdateBaseline(baseDevices);
+    expect(firstDiff.isFirstBaseline, isTrue);
+    expect(firstDiff.hasNewStrangers, isFalse);
+
+    final secondDiff = hist.evaluateAndUpdateBaseline([
+      const DiscoveredDevice(
+        ip: '192.168.0.1',
+        hostname: 'Unifi Router',
+        openPorts: [
+          PortInfo(port: 23, serviceName: 'Telnet', isSecure: false, description: 'Telnet'),
+        ],
+        vulnerabilities: [],
+      ),
+      const DiscoveredDevice(
+        ip: '192.168.0.208',
+        hostname: 'Guest Phone',
+        openPorts: [],
+        vulnerabilities: [],
+      ),
+    ]);
+    expect(secondDiff.isFirstBaseline, isFalse);
+    expect(secondDiff.newUntrustedIps, contains('192.168.0.208'));
+    expect(secondDiff.newlyExposedPortAlerts.length, 1);
+    hist.resetBaselineForTesting();
+
+    // Private-LAN defensive target guard (blocks public Internet IPs/domains)
+    expect(NetworkInfoService.isAllowedLocalTarget('192.168.0.1'), isTrue);
+    expect(NetworkInfoService.isAllowedLocalTarget('10.0.0.5'), isTrue);
+    expect(NetworkInfoService.isAllowedLocalTarget('printer.local'), isTrue);
+    expect(NetworkInfoService.isAllowedLocalTarget('8.8.8.8'), isFalse);
+    expect(NetworkInfoService.isAllowedLocalTarget('google.com'), isFalse);
+
+    // Standalone On-Device Random Forest AI model (loads assets/models/iot_ai_forest.json)
+    final modelJson = File('assets/models/iot_ai_forest.json').readAsStringSync();
+    LocalAiForest.loadFromJsonString(modelJson);
+    expect(LocalAiForest.isLoaded, isTrue);
+    expect(LocalAiForest.treeCount, 24);
+
+    final demoDevices = ScannerService.getDemoDevices('192.168.1');
+    final phone = demoDevices.firstWhere((d) => d.category == DeviceCategory.phoneOrTablet);
+    final cam = demoDevices.firstWhere((d) => d.category == DeviceCategory.smartCamera);
+    final phoneVec = LocalAiForest.extractFeatures(phone);
+    expect(phoneVec.length, 18);
+
+    final phonePred = LocalAiForest.predict(phone)!;
+    final camPred = LocalAiForest.predict(cam)!;
+    expect(phonePred.severity, AnomalySeverity.normal);
+    expect(phonePred.anomalyScore, lessThan(0.15));
+    expect(phonePred.topDrivers, isEmpty);
+    expect(camPred.severity, AnomalySeverity.critical);
+    expect(camPred.anomalyScore, greaterThanOrEqualTo(0.70));
+    expect(camPred.confidence, greaterThanOrEqualTo(0.85));
+    expect(camPred.topDrivers, isNotEmpty);
+    expect(
+      camPred.topDrivers.fold<double>(0.0, (s, d) => s + d.share),
+      closeTo(1.0, 0.01),
+    );
+    expect(camPred.topDrivers.first.localizedLabel(true), isNotEmpty);
+
+    // Blended AnomalyDetectionService preserves camera as highest-risk anomaly + XAI drivers
+    final blended = AnomalyDetectionService.analyzeNetwork(demoDevices);
+    expect(blended.first.device.category, DeviceCategory.smartCamera);
+    expect(blended.first.usedOnDeviceMl, isTrue);
+    expect(blended.first.isAnomalous, isTrue);
+    expect(blended.first.mlTopDrivers, isNotEmpty);
+    expect(blended.first.recommendedAction(false), contains('Guest Wi-Fi'));
+    expect(blended.first.recommendedAction(true), contains('访客 Wi-Fi'));
+
+    // Gateway HTTPS Admin & RFC 2606 DNS Hijack self-check evaluation
+    final gwBad = GatewaySecurityService.evaluate(
+      gatewayIp: '192.168.0.1',
+      httpOpen: true,
+      httpsOpen: false,
+      httpRedirectsToHttps: false,
+      dnsServers: const ['192.168.0.1'],
+      nxdomainHijacked: true,
+    );
+    expect(gwBad.adminStatus, GatewayAdminStatus.httpCleartextOnly);
+    expect(gwBad.dnsStatus, DnsSecurityStatus.hijackDetected);
+    expect(gwBad.hasRisk, isTrue);
+
+    final gwGood = GatewaySecurityService.evaluate(
+      gatewayIp: '192.168.0.1',
+      httpOpen: true,
+      httpsOpen: true,
+      httpRedirectsToHttps: true,
+      dnsServers: const ['1.1.1.1', '8.8.8.8'],
+      nxdomainHijacked: false,
+    );
+    expect(gwGood.adminStatus, GatewayAdminStatus.httpsEncrypted);
+    expect(gwGood.dnsStatus, DnsSecurityStatus.trustedPublic);
+    expect(gwGood.hasRisk, isFalse);
+
+    final gwUnknownDns = GatewaySecurityService.classifyDns(
+      dnsServers: const ['45.90.28.190'],
+      nxdomainHijacked: false,
+    );
+    expect(gwUnknownDns, DnsSecurityStatus.unknownExternal);
+
+    // Background Watchdog setting persistence toggle
+    final settings = AppSettingsService()..resetForTesting();
+    expect(settings.watchdogEnabled, isFalse);
+    settings.setWatchdogEnabled(true);
+    expect(settings.watchdogEnabled, isTrue);
+    settings.setWatchdogEnabled(false);
+    expect(settings.watchdogEnabled, isFalse);
   });
 
   testWidgets('end-to-end Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {
@@ -420,7 +553,27 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
 
-    // 4. Open Export Audit Report Modal and switch formats
+    // 4. Open Gateway & DNS Self-Check sheet, toggle Watchdog, and open Visual Checkup Summary
+    await reveal(find.text('Gateway & DNS'), 150);
+    await tester.tap(find.text('Gateway & DNS'));
+    await tester.pumpAndSettle();
+    expect(find.text('Gateway HTTPS & DNS Self-Check'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Watchdog: OFF'));
+    await tester.pumpAndSettle();
+    expect(find.text('Watchdog: ON'), findsOneWidget);
+
+    await reveal(find.text('View Visual Checkup Summary →'), 150);
+    await tester.tap(find.text('View Visual Checkup Summary →'));
+    await tester.pumpAndSettle();
+    expect(find.text('Home Wi-Fi Checkup Summary'), findsOneWidget);
+    expect(find.text('Household Device Breakdown (8)'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // 5. Open Export Audit Report Modal and switch formats
     await tester.tap(find.byIcon(Icons.description_outlined));
     await tester.pumpAndSettle();
     expect(find.text('Export Security Audit Report'), findsOneWidget);
@@ -458,6 +611,8 @@ void main() {
     await tester.tap(find.text('AI Anomalies'));
     await tester.pumpAndSettle();
     expect(find.text('Unsupervised Baseline Profiling'), findsOneWidget);
+    await reveal(find.text('Key AI Risk Drivers:').first, 180);
+    expect(find.text('Key AI Risk Drivers:'), findsWidgets);
     await tester.pageBack();
     await tester.pumpAndSettle();
 

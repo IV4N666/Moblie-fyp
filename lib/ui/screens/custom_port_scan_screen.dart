@@ -124,6 +124,17 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
       );
       return;
     }
+    if (!NetworkInfoService.isAllowedLocalTarget(targetIp)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh
+              ? '合规安全限制：仅允许检测私有家庭局域网 IP（192.168.x.x / 10.x.x.x / .local），禁止扫描公网服务器。'
+              : 'Defensive Home Policy: Only private local Wi-Fi IPs (192.168.x.x / 10.x.x.x / .local) are permitted.'),
+          backgroundColor: Colors.red.shade800,
+        ),
+      );
+      return;
+    }
     _ipController.text = targetIp;
 
     final ports = _parsePorts(_portsController.text);

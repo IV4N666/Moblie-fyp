@@ -116,4 +116,39 @@ class AndroidLanBridge {
       return (direct: const <String, int>{}, stealth: const <String, int>{});
     }
   }
+
+  /// Schedules or cancels the native Android JobScheduler anti-piggybacking watchdog.
+  static Future<bool> setWatchdogEnabled(
+    bool enabled, {
+    int intervalHours = 6,
+    List<String> knownIps = const [],
+    bool isZh = false,
+  }) async {
+    if (!Platform.isAndroid) return enabled;
+    try {
+      final res = await _channel.invokeMethod<bool>('setWatchdogEnabled', {
+        'enabled': enabled,
+        'intervalHours': intervalHours,
+        'knownIps': knownIps,
+        'isZh': isZh,
+      }).timeout(const Duration(milliseconds: 600));
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Syncs the latest known/trusted household IP baseline for the native background watchdog.
+  static Future<void> syncWatchdogBaseline(
+    List<String> knownIps, {
+    bool isZh = false,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('syncWatchdogBaseline', {
+        'knownIps': knownIps,
+        'isZh': isZh,
+      }).timeout(const Duration(milliseconds: 500));
+    } catch (_) {}
+  }
 }
