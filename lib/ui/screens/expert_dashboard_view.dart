@@ -116,8 +116,12 @@ class ExpertDashboardView extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('TCP Socket Connect Timeout',
-                      style: TextStyle(fontSize: 13, color: textDark)),
+                  const Expanded(
+                    child: Text('TCP Socket Connect Timeout',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: textDark)),
+                  ),
+                  const SizedBox(width: 8),
                   Text('${timeout.toInt()} ms',
                       style: const TextStyle(
                           fontWeight: FontWeight.bold, color: primaryWarm)),
@@ -134,8 +138,12 @@ class ExpertDashboardView extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Concurrent Host Worker Batch',
-                      style: TextStyle(fontSize: 13, color: textDark)),
+                  const Expanded(
+                    child: Text('Concurrent Host Worker Batch',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: textDark)),
+                  ),
+                  const SizedBox(width: 8),
                   Text('${workers.toInt()} hosts',
                       style: const TextStyle(
                           fontWeight: FontWeight.bold, color: primaryWarm)),

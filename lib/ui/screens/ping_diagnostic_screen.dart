@@ -18,7 +18,7 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
   int _targetPort = 80;
   int _totalCount = 15;
   bool _isRunning = false;
-  bool _stopRequested = false;
+  int _runId = 0;
 
   final List<PingSample> _samples = [];
   final ScrollController _scrollController = ScrollController();
@@ -36,6 +36,7 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
 
   @override
   void dispose() {
+    _runId++;
     _hostController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -65,42 +66,55 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
       );
       return;
     }
+    final resolvedAddr =
+        await NetworkInfoService.resolveAllowedLocalTarget(host);
+    if (!mounted) return;
+    if (resolvedAddr == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh
+              ? '无法解析为合法的私有局域网 IP，已拒绝外部目标连接。'
+              : 'Target did not resolve to a private LAN IPv4 address and was blocked.'),
+          backgroundColor: Colors.red.shade800,
+        ),
+      );
+      return;
+    }
     _hostController.text = host;
 
+    final runId = ++_runId;
     setState(() {
       _isRunning = true;
-      _stopRequested = false;
       _samples.clear();
     });
 
     for (int i = 1; i <= _totalCount; i++) {
-      if (_stopRequested) break;
+      if (!mounted || runId != _runId) break;
 
       final sample = await PingDiagnosticService.singleProbe(
-        host: host,
+        host: resolvedAddr.address,
+        resolvedAddress: resolvedAddr,
         port: _targetPort,
         sequence: i,
         timeoutMs: 1200,
       );
 
-      if (mounted) {
-        setState(() {
-          _samples.add(sample);
-        });
-        // Auto scroll to bottom
-        if (_scrollController.hasClients) {
-          _scrollController.animateTo(
-            _scrollController.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOut,
-          );
-        }
+      if (!mounted || runId != _runId) break;
+      setState(() {
+        _samples.add(sample);
+      });
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
       }
 
       await Future.delayed(const Duration(milliseconds: 300));
     }
 
-    if (mounted) {
+    if (mounted && runId == _runId) {
       setState(() {
         _isRunning = false;
       });
@@ -108,8 +122,8 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
   }
 
   void _stopPing() {
+    _runId++;
     setState(() {
-      _stopRequested = true;
       _isRunning = false;
     });
   }
@@ -173,12 +187,9 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
                             ? null
                             : (v) => setState(() => _targetPort = v ?? 80),
                         items: const [
-                          DropdownMenuItem(
-                              value: 80, child: Text('Port 80 (HTTP)')),
-                          DropdownMenuItem(
-                              value: 443, child: Text('Port 443 (HTTPS)')),
-                          DropdownMenuItem(
-                              value: 53, child: Text('Port 53 (DNS)')),
+                          DropdownMenuItem(value: 80, child: Text('80 · HTTP')),
+                          DropdownMenuItem(value: 443, child: Text('443 · HTTPS')),
+                          DropdownMenuItem(value: 53, child: Text('53 · DNS')),
                         ],
                       ),
                     ],

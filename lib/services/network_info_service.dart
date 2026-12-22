@@ -216,6 +216,9 @@ class NetworkInfoService {
   static bool isPrivateLanIpv4(String ip) {
     final parts = ip.split('.');
     if (parts.length != 4) return false;
+    for (final p in parts) {
+      if (p.isEmpty || (p.length > 1 && p.startsWith('0'))) return false;
+    }
     final a = int.tryParse(parts[0]);
     final b = int.tryParse(parts[1]);
     final c = int.tryParse(parts[2]);
@@ -230,18 +233,46 @@ class NetworkInfoService {
     return false;
   }
 
-  /// Normalizes user-entered IPv4 or hostname (strips http://, path, port, and rejects invalid octets)
+  /// Normalizes user-entered IPv4 or hostname (strips http://, path, optional :port;
+  /// rejects IPv6 literals, leading-zero octal octets, and decimal/hex integer IPs).
   static String? normalizeTargetHost(String raw) {
     var h = raw.trim().replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
-    h = h.split('/').first.split(':').first.trim();
+    h = h.split('/').first.trim();
+    if (h.isEmpty || h.contains('[') || h.contains(']') || h.contains('@')) {
+      return null;
+    }
+    final colonCount = ':'.allMatches(h).length;
+    if (colonCount > 1) return null; // Reject IPv6 literals instead of silently truncating
+    if (colonCount == 1) {
+      final parts = h.split(':');
+      if (int.tryParse(parts[1]) == null) return null;
+      h = parts[0].trim();
+    }
     if (h.isEmpty) return null;
-    final ipv4 = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$').firstMatch(h);
-    if (ipv4 != null) {
-      for (int i = 1; i <= 4; i++) {
-        final oct = int.tryParse(ipv4.group(i)!) ?? 999;
-        if (oct < 0 || oct > 255) return null;
+
+    // Reject dotted all-numeric forms unless they are strict canonical IPv4 without octal leading zeros
+    if (RegExp(r'^\d+(\.\d+)+$').hasMatch(h)) {
+      final octs = h.split('.');
+      if (octs.length != 4) return null;
+      for (final o in octs) {
+        if (o.isEmpty || (o.length > 1 && o.startsWith('0'))) return null;
+        final val = int.tryParse(o) ?? 999;
+        if (val < 0 || val > 255) return null;
       }
       return h;
+    }
+
+    // Reject 32-bit decimal or hexadecimal integer IP encodings (e.g. 134744072, 0x08080808, 0)
+    if (RegExp(r'^(\d+|0x[0-9a-f]+)$', caseSensitive: false).hasMatch(h)) {
+      return null;
+    }
+
+    if (h.startsWith('.') ||
+        h.endsWith('.') ||
+        h.contains('..') ||
+        h.startsWith('-') ||
+        h.endsWith('-')) {
+      return null;
     }
     return RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(h) ? h : null;
   }
@@ -261,8 +292,35 @@ class NetworkInfoService {
         lower.endsWith('.internal')) {
       return true;
     }
-    // Single-label local LAN hostnames (e.g. "router", "nas") have no dot
-    return !lower.contains('.');
+    // Single-label local LAN hostnames (e.g. "router", "nas") must start with a letter
+    return !lower.contains('.') && RegExp(r'^[a-z][a-z0-9-]*$').hasMatch(lower);
+  }
+
+  /// Resolves [raw] to a verified IPv4 [InternetAddress] strictly within RFC 1918 or 127.0.0.1.
+  /// Closes DNS rebinding and DHCP search-domain bypasses by binding connections to the validated IP.
+  static Future<InternetAddress?> resolveAllowedLocalTarget(String raw) async {
+    final normalized = normalizeTargetHost(raw);
+    if (normalized == null || !isAllowedLocalTarget(normalized)) return null;
+    final parsed = InternetAddress.tryParse(normalized);
+    if (parsed != null) {
+      if (parsed.type == InternetAddressType.IPv4 &&
+          (parsed.address == '127.0.0.1' || isPrivateLanIpv4(parsed.address))) {
+        return parsed;
+      }
+      return null;
+    }
+    try {
+      final addrs = await InternetAddress.lookup(
+        normalized,
+        type: InternetAddressType.IPv4,
+      ).timeout(const Duration(milliseconds: 1200));
+      for (final a in addrs) {
+        if (a.address == '127.0.0.1' || isPrivateLanIpv4(a.address)) {
+          return a;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   static int scoreInterfaceName(String name, String ip) {

@@ -29,30 +29,35 @@ import java.net.PortUnreachableException
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : FlutterActivity() {
     private var multicastLock: WifiManager.MulticastLock? = null
     private val probePool = Executors.newFixedThreadPool(72)
     @Volatile private var scanCancelled = false
+    @Volatile private var destroyed = false
+    private val scanSession = AtomicLong(0L)
 
     private val nsdHosts = ConcurrentHashMap<String, String>()
     private val activeNsdListeners = mutableListOf<NsdManager.DiscoveryListener>()
+    private val nsdResolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
+    private val nsdResolving = AtomicBoolean(false)
 
+    // Kept <= 8 to stay safely under AOSP NsdService's 10-listener hard cap
     private val nsdServiceTypes = listOf(
         "_googlecast._tcp.",
         "_companion-link._tcp.",
-        "_rdlink._tcp.",
         "_airplay._tcp.",
         "_hap._tcp.",
         "_smb._tcp.",
         "_http._tcp.",
         "_ipp._tcp.",
-        "_matter._tcp.",
-        "_shelly._tcp.",
-        "_ewelink._tcp.",
-        "_esphomelib._tcp."
+        "_matter._tcp."
     )
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -61,21 +66,29 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "beginLanScan" -> {
+                        val sid = scanSession.incrementAndGet()
                         scanCancelled = false
                         acquireMulticast()
                         bindToWifi(true)
                         startNsdDiscovery()
-                        result.success(getWifiLinkInfo())
+                        val info = HashMap<String, Any>()
+                        getWifiLinkInfo()?.let { info.putAll(it) }
+                        info["sessionId"] = sid
+                        result.success(info)
                     }
                     "endLanScan" -> {
-                        scanCancelled = true
-                        stopNsdDiscovery()
-                        releaseMulticast()
-                        bindToWifi(false)
+                        val sid = call.argument<Number>("sessionId")?.toLong()
+                        if (sid == null || sid == scanSession.get()) {
+                            scanCancelled = true
+                            stopNsdDiscovery()
+                            releaseMulticast()
+                            bindToWifi(false)
+                        }
                         result.success(true)
                     }
                     "cancelLanScan" -> {
                         scanCancelled = true
+                        scanSession.incrementAndGet()
                         result.success(true)
                     }
                     "getWifiLinkInfo" -> result.success(getWifiLinkInfo())
@@ -84,74 +97,100 @@ class MainActivity : FlutterActivity() {
                         val enabled = call.argument<Boolean>("enabled") ?: false
                         val intervalHours = (call.argument<Int>("intervalHours") ?: 6).coerceIn(1, 24)
                         val knownIps = call.argument<List<String>>("knownIps") ?: emptyList()
+                        val homeSubnet = call.argument<String>("homeSubnet") ?: ""
                         val isZh = call.argument<Boolean>("isZh") ?: false
-                        result.success(configureWatchdog(enabled, intervalHours, knownIps, isZh))
+                        result.success(configureWatchdog(enabled, intervalHours, knownIps, homeSubnet, isZh))
                     }
                     "syncWatchdogBaseline" -> {
                         val knownIps = call.argument<List<String>>("knownIps") ?: emptyList()
+                        val homeSubnet = call.argument<String>("homeSubnet") ?: ""
                         val isZh = call.argument<Boolean>("isZh") ?: false
-                        saveWatchdogPrefs(knownIps, isZh)
+                        saveWatchdogPrefs(knownIps, homeSubnet, isZh)
                         result.success(true)
                     }
                     "fastIcmpAndUdpSweep" -> {
                         val ips = call.argument<List<String>>("ips") ?: emptyList()
                         val timeoutMs = call.argument<Int>("timeoutMs") ?: 500
+                        val sid = scanSession.get()
                         Thread {
                             val alive = ConcurrentHashMap<String, Int>()
                             val futures = ArrayList<Future<*>>(ips.size)
                             for (ip in ips) {
-                                if (scanCancelled) break
-                                futures.add(probePool.submit {
-                                    if (scanCancelled) return@submit
-                                    val rtt = probeIcmpOrUdpUnreachable(ip, timeoutMs)
-                                    if (rtt >= 0) {
-                                        alive[ip] = rtt
-                                    }
-                                })
+                                if (scanCancelled || destroyed || scanSession.get() != sid) break
+                                try {
+                                    futures.add(probePool.submit {
+                                        if (scanCancelled || destroyed || scanSession.get() != sid) return@submit
+                                        val rtt = probeIcmpOrUdpUnreachable(ip, timeoutMs)
+                                        if (rtt >= 0) {
+                                            alive[ip] = rtt
+                                        }
+                                    })
+                                } catch (_: RejectedExecutionException) {
+                                    break
+                                }
                                 // Gentle 4ms pacing (~25 pkts/100ms) prevents Wi-Fi DTIM broadcast drops
                                 try { Thread.sleep(4) } catch (_: Exception) {}
                             }
                             for (f in futures) {
-                                if (scanCancelled) break
+                                if (scanCancelled || destroyed || scanSession.get() != sid) {
+                                    f.cancel(true)
+                                    continue
+                                }
                                 try { f.get() } catch (_: Exception) {}
                             }
-                            runOnUiThread { result.success(HashMap(alive)) }
+                            if (!destroyed) {
+                                runOnUiThread {
+                                    try { result.success(HashMap(alive)) } catch (_: Exception) {}
+                                }
+                            }
                         }.start()
                     }
                     "arpStealthSweep" -> {
                         val ips = call.argument<List<String>>("ips") ?: emptyList()
                         val timeoutMs = call.argument<Int>("timeoutMs") ?: 3650
+                        val sid = scanSession.get()
                         Thread {
                             val directAlive = ConcurrentHashMap<String, Int>()
                             val arpStealthAlive = ConcurrentHashMap<String, Int>()
                             val futures = ArrayList<Future<*>>(ips.size)
                             for (ip in ips) {
-                                if (scanCancelled) break
-                                futures.add(probePool.submit {
-                                    if (scanCancelled) return@submit
-                                    val start = System.nanoTime()
-                                    when (probeL2ArpOracle(ip, timeoutMs)) {
-                                        1 -> {
-                                            val ms = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
-                                            directAlive[ip] = ms
+                                if (scanCancelled || destroyed || scanSession.get() != sid) break
+                                try {
+                                    futures.add(probePool.submit {
+                                        if (scanCancelled || destroyed || scanSession.get() != sid) return@submit
+                                        val start = System.nanoTime()
+                                        when (probeL2ArpOracle(ip, timeoutMs)) {
+                                            1 -> {
+                                                val ms = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
+                                                directAlive[ip] = ms
+                                            }
+                                            2 -> {
+                                                arpStealthAlive[ip] = 18
+                                            }
                                         }
-                                        2 -> {
-                                            arpStealthAlive[ip] = 18
-                                        }
-                                    }
-                                })
+                                    })
+                                } catch (_: RejectedExecutionException) {
+                                    break
+                                }
                                 // 13ms pacing = ~7.5 ARP requests per 100ms DTIM beacon (zero CAB queue overflow!)
                                 try { Thread.sleep(13) } catch (_: Exception) {}
                             }
                             for (f in futures) {
-                                if (scanCancelled) break
+                                if (scanCancelled || destroyed || scanSession.get() != sid) {
+                                    f.cancel(true)
+                                    continue
+                                }
                                 try { f.get() } catch (_: Exception) {}
                             }
                             val payload = mapOf(
                                 "direct" to HashMap(directAlive),
                                 "stealth" to HashMap(arpStealthAlive)
                             )
-                            runOnUiThread { result.success(payload) }
+                            if (!destroyed) {
+                                runOnUiThread {
+                                    try { result.success(payload) } catch (_: Exception) {}
+                                }
+                            }
                         }.start()
                     }
                     else -> result.notImplemented()
@@ -186,7 +225,9 @@ class MainActivity : FlutterActivity() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
         return try {
             cm.allNetworks.firstOrNull { net ->
-                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                val caps = cm.getNetworkCapabilities(net)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             }
         } catch (_: Exception) {
             null
@@ -249,34 +290,23 @@ class MainActivity : FlutterActivity() {
     private fun startNsdDiscovery() {
         stopNsdDiscovery()
         nsdHosts.clear()
+        nsdResolveQueue.clear()
+        nsdResolving.set(false)
         val nsd = getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         for (svcType in nsdServiceTypes) {
-            val listener = object : NsdManager.DiscoveryListener {
+            lateinit var listener: NsdManager.DiscoveryListener
+            listener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) {}
                 override fun onServiceFound(service: NsdServiceInfo) {
-                    try {
-                        @Suppress("DEPRECATION")
-                        nsd.resolveService(service, object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(si: NsdServiceInfo, code: Int) {}
-                            override fun onServiceResolved(resolved: NsdServiceInfo) {
-                                @Suppress("DEPRECATION")
-                                val hostIp = resolved.host?.hostAddress
-                                val name = resolved.serviceName
-                                if (!hostIp.isNullOrEmpty() && !hostIp.contains(":")) {
-                                    val prev = nsdHosts[hostIp]
-                                    if (!name.isNullOrBlank() && prev.isNullOrBlank()) {
-                                        nsdHosts[hostIp] = name
-                                    } else if (prev == null) {
-                                        nsdHosts[hostIp] = ""
-                                    }
-                                }
-                            }
-                        })
-                    } catch (_: Exception) {}
+                    if (scanCancelled || destroyed) return
+                    nsdResolveQueue.offer(service)
+                    drainNsdResolveQueue(nsd)
                 }
                 override fun onServiceLost(service: NsdServiceInfo) {}
                 override fun onDiscoveryStopped(serviceType: String) {}
-                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    activeNsdListeners.remove(listener)
+                }
                 override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             }
             try {
@@ -286,9 +316,51 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun drainNsdResolveQueue(nsd: NsdManager) {
+        if (scanCancelled || destroyed) return
+        if (!nsdResolving.compareAndSet(false, true)) return
+        val next = nsdResolveQueue.poll()
+        if (next == null) {
+            nsdResolving.set(false)
+            return
+        }
+        try {
+            @Suppress("DEPRECATION")
+            nsd.resolveService(next, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(si: NsdServiceInfo, code: Int) {
+                    nsdResolving.set(false)
+                    drainNsdResolveQueue(nsd)
+                }
+                override fun onServiceResolved(resolved: NsdServiceInfo) {
+                    val v4Host = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        resolved.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
+                    } else {
+                        @Suppress("DEPRECATION")
+                        resolved.host?.hostAddress
+                    }
+                    val name = resolved.serviceName
+                    if (!v4Host.isNullOrEmpty() && !v4Host.contains(":")) {
+                        val prev = nsdHosts[v4Host]
+                        if (!name.isNullOrBlank() && prev.isNullOrBlank()) {
+                            nsdHosts[v4Host] = name
+                        } else if (prev == null) {
+                            nsdHosts[v4Host] = ""
+                        }
+                    }
+                    nsdResolving.set(false)
+                    drainNsdResolveQueue(nsd)
+                }
+            })
+        } catch (_: Exception) {
+            nsdResolving.set(false)
+            drainNsdResolveQueue(nsd)
+        }
+    }
+
     private fun stopNsdDiscovery() {
+        nsdResolveQueue.clear()
         val nsd = getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
-        for (l in activeNsdListeners) {
+        for (l in activeNsdListeners.toList()) {
             try { nsd.stopServiceDiscovery(l) } catch (_: Exception) {}
         }
         activeNsdListeners.clear()
@@ -370,13 +442,16 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun saveWatchdogPrefs(knownIps: List<String>, isZh: Boolean) {
+    private fun saveWatchdogPrefs(knownIps: List<String>, homeSubnet: String, isZh: Boolean) {
         try {
             val prefs = getSharedPreferences(WifiWatchdogJobService.PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit()
+            val editor = prefs.edit()
                 .putStringSet(WifiWatchdogJobService.KEY_KNOWN_IPS, knownIps.toSet())
                 .putBoolean(WifiWatchdogJobService.KEY_IS_ZH, isZh)
-                .apply()
+            if (homeSubnet.isNotBlank()) {
+                editor.putString(WifiWatchdogJobService.KEY_HOME_SUBNET, homeSubnet)
+            }
+            editor.apply()
         } catch (_: Exception) {}
     }
 
@@ -384,10 +459,11 @@ class MainActivity : FlutterActivity() {
         enabled: Boolean,
         intervalHours: Int,
         knownIps: List<String>,
+        homeSubnet: String,
         isZh: Boolean
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false
-        saveWatchdogPrefs(knownIps, isZh)
+        saveWatchdogPrefs(knownIps, homeSubnet, isZh)
         val js = getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return false
         if (!enabled) {
             js.cancel(WifiWatchdogJobService.JOB_ID)
@@ -408,7 +484,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         scanCancelled = true
+        scanSession.incrementAndGet()
         stopNsdDiscovery()
         releaseMulticast()
         bindToWifi(false)

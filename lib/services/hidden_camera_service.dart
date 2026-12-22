@@ -75,10 +75,16 @@ class HiddenCameraService {
         openPortSet.addAll(extra);
       }
 
+      // Emit at most 1 highest-severity finding per physical host IP
+      final isGenericNonCamRole = dev.category == DeviceCategory.computer ||
+          dev.category == DeviceCategory.gateway ||
+          dev.category == DeviceCategory.printer;
+      DetectedCamera? bestForHost;
+
       // Check 1: RTSP Default or Alternate stream (Port 554 / 8554)
       if (openPortSet.contains(554) || openPortSet.contains(8554)) {
         final rtspPort = openPortSet.contains(554) ? 554 : 8554;
-        cameras.add(DetectedCamera(
+        bestForHost = DetectedCamera(
           ip: dev.ip,
           displayName: dev.displayName,
           vendor: dev.vendor,
@@ -99,12 +105,10 @@ class HiddenCameraService {
             '将摄像头连接到独立的“访客 Wi-Fi”，避免与其它联网设备直接互通。',
             '在路由器中关闭 UPnP，防止监控画面意外暴露到公网。',
           ],
-        ));
-      }
-
-      // Check 2: Dahua Private Surveillance (Port 37777)
-      if (openPortSet.contains(37777)) {
-        cameras.add(DetectedCamera(
+        );
+      } else if (openPortSet.contains(37777)) {
+        // Check 2: Dahua Private Surveillance (Port 37777)
+        bestForHost = DetectedCamera(
           ip: dev.ip,
           displayName: dev.displayName,
           vendor: dev.vendor.contains('Generic') || dev.vendor.contains('Network')
@@ -127,12 +131,41 @@ class HiddenCameraService {
             '若是自家录像机/摄像头，请立即修改默认 admin 密码。',
             '在路由器防火墙中禁止外网访问 37777 端口。',
           ],
-        ));
-      }
-
-      // Check 3: Hikvision Media Management (Port 8000)
-      if (openPortSet.contains(8000)) {
-        cameras.add(DetectedCamera(
+        );
+      } else if (!isGenericNonCamRole &&
+          (openPortSet.contains(1935) || openPortSet.contains(8081))) {
+        // Check 3: RTMP / Motion-JPEG WebCam Stream (Port 1935 / 8081)
+        final streamPort = openPortSet.contains(8081) ? 8081 : 1935;
+        bestForHost = DetectedCamera(
+          ip: dev.ip,
+          displayName: dev.displayName,
+          vendor: dev.vendor,
+          port: streamPort,
+          protocolName: streamPort == 8081
+              ? 'MJPEG Live WebCam Stream'
+              : 'RTMP Live Video Stream',
+          riskLevel: CameraRiskLevel.critical,
+          riskExplanation:
+              'DIY webcam or live video stream port ($streamPort) detected (commonly used by MotionEye/ESP32-CAM/IP Webcam apps).',
+          riskExplanationZh:
+              '检测到 DIY 网页摄像头或推流端口 ($streamPort)，常见于改装微型摄像头（如 ESP32-CAM / 手机改装摄像头）。',
+          remediationSteps: streamPort == 8081
+              ? const [
+                  'Open http://<device-ip>:8081 only if this is your own device, and enable password authentication immediately.',
+                  'If unrecognized in a private room, physically inspect power outlets, clocks, and USB chargers nearby.',
+                ]
+              : const [
+                  'Disable unused RTMP streaming (port 1935) or require stream keys/authentication if this is your own device.',
+                  'If unrecognized in a private room, physically inspect power outlets, clocks, and USB chargers nearby.',
+                ],
+          remediationStepsZh: const [
+            '如果是自家摄像头，请立即为其开启访问密码并限制局域网访问。',
+            '如果是不认识的陌生设备，请仔细排查房间内对着床铺/沙发的插座、摆件或充电头。',
+          ],
+        );
+      } else if (!isGenericNonCamRole && openPortSet.contains(8000)) {
+        // Check 4: Hikvision Media Management (Port 8000)
+        bestForHost = DetectedCamera(
           ip: dev.ip,
           displayName: dev.displayName,
           vendor: dev.vendor.contains('Generic') || dev.vendor.contains('Network')
@@ -153,44 +186,14 @@ class HiddenCameraService {
             '在官方客户端中将摄像头固件升级至最新安全版本。',
             '将监控设备隔离到专门的访客/安防网络中。',
           ],
-        ));
-      }
-
-      // Check 4: RTMP / Motion-JPEG WebCam Stream (Port 1935 / 8081)
-      if (openPortSet.contains(1935) || openPortSet.contains(8081)) {
-        final streamPort = openPortSet.contains(8081) ? 8081 : 1935;
-        cameras.add(DetectedCamera(
+        );
+      } else if (dev.category == DeviceCategory.smartCamera) {
+        // Check 5: General Category heuristic or vendor (no fabricated port 80)
+        bestForHost = DetectedCamera(
           ip: dev.ip,
           displayName: dev.displayName,
           vendor: dev.vendor,
-          port: streamPort,
-          protocolName: streamPort == 8081
-              ? 'MJPEG Live WebCam Stream'
-              : 'RTMP Live Video Stream',
-          riskLevel: CameraRiskLevel.critical,
-          riskExplanation:
-              'DIY webcam or live video stream port ($streamPort) detected (commonly used by MotionEye/ESP32-CAM/IP Webcam apps).',
-          riskExplanationZh:
-              '检测到 DIY 网页摄像头或推流端口 ($streamPort)，常见于改装微型摄像头（如 ESP32-CAM / 手机改装摄像头）。',
-          remediationSteps: const [
-            'Open http://<device-ip>:8081 only if this is your own device, and enable password authentication immediately.',
-            'If unrecognized in a private room, physically inspect power outlets, clocks, and USB chargers nearby.',
-          ],
-          remediationStepsZh: const [
-            '如果是自家摄像头，请立即为其开启访问密码并限制局域网访问。',
-            '如果是不认识的陌生设备，请仔细排查房间内对着床铺/沙发的插座、摆件或充电头。',
-          ],
-        ));
-      }
-
-      // Check 5: General Category heuristic or vendor
-      if (dev.category == DeviceCategory.smartCamera &&
-          cameras.every((c) => c.ip != dev.ip)) {
-        cameras.add(DetectedCamera(
-          ip: dev.ip,
-          displayName: dev.displayName,
-          vendor: dev.vendor,
-          port: dev.openPorts.isNotEmpty ? dev.openPorts.first.port : 80,
+          port: dev.openPorts.isNotEmpty ? dev.openPorts.first.port : 0,
           protocolName: 'Smart Cloud Camera',
           riskLevel: CameraRiskLevel.warning,
           riskExplanation:
@@ -205,7 +208,11 @@ class HiddenCameraService {
             '在摄像头手机 App（如米家、Tapo、萤石等）中开启账号双重验证 (2FA)。',
             '家人在家休息且无需录像时，可开启摄像头的“物理遮蔽 / 在家休眠”模式。',
           ],
-        ));
+        );
+      }
+
+      if (bestForHost != null) {
+        cameras.add(bestForHost);
       }
     }
 
@@ -217,19 +224,24 @@ class HiddenCameraService {
     );
   }
 
-  /// Actively probes all discovered hosts across all 6 surveillance streaming ports
+  /// Actively probes all discovered hosts across 6 surveillance ports in safe batches of 6 hosts
   static Future<HiddenCameraScanReport> deepScanInventory(
     List<DiscoveredDevice> devices, {
     int timeoutMs = 220,
   }) async {
     final Map<String, Set<int>> extraPorts = {};
+    const int hostBatch = 6;
 
-    await Future.wait(devices.map((dev) async {
-      final found = await probeHostForCameraPorts(dev.ip, timeoutMs: timeoutMs);
-      if (found.isNotEmpty) {
-        extraPorts[dev.ip] = found.toSet();
-      }
-    }));
+    for (int i = 0; i < devices.length; i += hostBatch) {
+      final end = (i + hostBatch > devices.length) ? devices.length : i + hostBatch;
+      final chunk = devices.sublist(i, end);
+      await Future.wait(chunk.map((dev) async {
+        final found = await probeHostForCameraPorts(dev.ip, timeoutMs: timeoutMs);
+        if (found.isNotEmpty) {
+          extraPorts[dev.ip] = found.toSet();
+        }
+      }));
+    }
 
     return analyzeFromInventory(devices, extraProbedPortsByIp: extraPorts);
   }

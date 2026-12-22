@@ -60,11 +60,17 @@ class LocalAiForest {
   static void loadFromJsonString(String jsonStr) {
     final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
     final rawTrees = decoded['trees'] as List<dynamic>? ?? const [];
-    _trees = rawTrees
-        .map((t) => (t as List<dynamic>)
-            .map((n) => (n as List<dynamic>).cast<num>())
-            .toList())
-        .toList();
+    final parsedTrees = <List<List<num>>>[];
+    for (final t in rawTrees) {
+      if (t is! List<dynamic>) continue;
+      final nodes = <List<num>>[];
+      for (final n in t) {
+        if (n is! List<dynamic>) continue;
+        nodes.add(n.map((e) => e as num).toList());
+      }
+      if (nodes.isNotEmpty) parsedTrees.add(nodes);
+    }
+    _trees = parsedTrees;
   }
 
   /// Extracts the exact 18-feature behavioral vector aligned with `ml/train_local_ai_colab.ipynb`
@@ -157,9 +163,11 @@ class LocalAiForest {
       case 14:
         return ('Service banner exposes firmware info', '端口响应泄露固件版本信息');
       case 15:
+        final sevEn = val >= 7.0 ? 'High' : (val >= 4.0 ? 'Medium' : 'Low');
+        final sevZh = val >= 7.0 ? '高危' : (val >= 4.0 ? '中危' : '低危');
         return (
-          'High vulnerability score (CVSS ${val.toStringAsFixed(1)})',
-          '高危漏洞评分 (CVSS ${val.toStringAsFixed(1)})'
+          '$sevEn vulnerability score (CVSS ${val.toStringAsFixed(1)})',
+          '$sevZh漏洞评分 (CVSS ${val.toStringAsFixed(1)})'
         );
       case 17:
         return ('Device not in trusted whitelist', '设备未加入家庭信任白名单');
@@ -178,13 +186,21 @@ class LocalAiForest {
 
     for (final tree in trees) {
       var idx = 0;
+      var steps = 0;
       final pathSplits = <(int, bool)>[];
-      while (idx >= 0 && idx < tree.length && tree[idx][0] >= 0) {
+      while (idx >= 0 &&
+          idx < tree.length &&
+          tree[idx].isNotEmpty &&
+          tree[idx][0] >= 0 &&
+          steps < tree.length) {
+        if (tree[idx].length < 4) break;
         final featIdx = tree[idx][0].toInt();
+        if (featIdx < 0 || featIdx >= x.length) break;
         final thresh = tree[idx][1].toDouble();
         final wentRight = x[featIdx] > thresh;
         pathSplits.add((featIdx, wentRight));
         idx = (wentRight ? tree[idx][3] : tree[idx][2]).toInt();
+        steps++;
       }
       if (idx >= 0 && idx < tree.length && tree[idx].length >= 5) {
         final leafSum = tree[idx][1].toDouble() +

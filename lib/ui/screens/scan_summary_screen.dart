@@ -4,6 +4,7 @@ import '../../models/security_model.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/history_service.dart';
 import '../../services/network_info_service.dart';
+import '../../services/security_scoring_service.dart';
 import '../widgets/report_modal.dart';
 import '../widgets/score_gauge.dart';
 import 'device_detail_screen.dart';
@@ -40,27 +41,87 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
   static const softBrown = Color(0xFF8D6E63);
   static const warmCream = Color(0xFFF5EFEB);
 
+  late List<DiscoveredDevice> _devices;
+  late NetworkAuditResult _auditResult;
+  ScanDiffResult? _diffResult;
   bool _allTrustedConfirmed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _devices = List<DiscoveredDevice>.from(widget.devices);
+    _auditResult = widget.auditResult;
+    _diffResult = widget.diffResult;
+  }
+
+  void _onLocalDeviceUpdated(DiscoveredDevice updated) {
+    final idx = _devices.indexWhere((d) => d.ip == updated.ip);
+    if (idx != -1) {
+      final nextDevices = List<DiscoveredDevice>.from(_devices);
+      nextDevices[idx] = updated;
+      final ctx = widget.networkContext;
+      final nextAudit = SecurityScoringService.evaluateNetworkHealth(
+        subnet: ctx?.subnetPrefix ?? _auditResult.subnet,
+        localIp: ctx?.localIp ?? _auditResult.localIp,
+        gatewayIp: ctx?.gatewayIp ?? _auditResult.gatewayIp,
+        wifiSsid: widget.isDemoMode
+            ? 'Demo-SmartHome-WiFi'
+            : (ctx?.wifiSsid ?? _auditResult.wifiSsid ?? 'Home Wi-Fi'),
+        devices: nextDevices,
+      );
+      ScanDiffResult? nextDiff = _diffResult;
+      if (updated.isTrusted &&
+          nextDiff != null &&
+          nextDiff.newUntrustedIps.contains(updated.ip)) {
+        final remaining = Set<String>.from(nextDiff.newUntrustedIps)
+          ..remove(updated.ip);
+        nextDiff = ScanDiffResult(
+          isFirstBaseline: nextDiff.isFirstBaseline,
+          newUntrustedIps: remaining,
+          offlineDeviceNames: nextDiff.offlineDeviceNames,
+          newlyExposedPortAlerts: nextDiff.newlyExposedPortAlerts,
+        );
+      }
+      if (mounted) {
+        setState(() {
+          _devices = nextDevices;
+          _auditResult = nextAudit;
+          _diffResult = nextDiff;
+        });
+      }
+    }
+    widget.onDeviceUpdated?.call(updated);
+  }
 
   @override
   Widget build(BuildContext context) {
     final isZh = AppSettingsService().isChinese;
-    final score = widget.auditResult.overallScore;
-    final tier = widget.auditResult.tier;
-    final total = widget.devices.length;
-    final riskyDevices = widget.devices.where((d) => d.hasIssues).toList();
+    final score = _auditResult.overallScore;
+    final tier = _auditResult.tier;
+    final total = _devices.length;
+    final riskyDevices = _devices.where((d) => d.hasIssues).toList()
+      ..sort((a, b) {
+        final aMax = a.vulnerabilities
+            .map((v) => v.riskLevel.priority)
+            .fold<int>(0, (m, v) => v > m ? v : m);
+        final bMax = b.vulnerabilities
+            .map((v) => v.riskLevel.priority)
+            .fold<int>(0, (m, v) => v > m ? v : m);
+        if (bMax != aMax) return bMax.compareTo(aMax);
+        return b.riskScoreDeduction.compareTo(a.riskScoreDeduction);
+      });
     final safeCount = total - riskyDevices.length;
-    final diff = widget.diffResult;
+    final diff = _diffResult;
     final newStrangers = diff == null
         ? const <DiscoveredDevice>[]
-        : widget.devices
+        : _devices
             .where((d) => diff.newUntrustedIps.contains(d.ip))
             .toList();
     final radioSummary = widget.networkContext?.radioSummaryLabel;
 
     // Group devices by category for instant visual household headcount
     final counts = <DeviceCategory, int>{};
-    for (final d in widget.devices) {
+    for (final d in _devices) {
       counts[d.category] = (counts[d.category] ?? 0) + 1;
     }
 
@@ -83,7 +144,7 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
           IconButton(
             icon: const Icon(Icons.description_outlined, size: 21),
             tooltip: isZh ? '导出详细报告' : 'Export Full Report',
-            onPressed: () => ReportModal.show(context, widget.auditResult),
+            onPressed: () => ReportModal.show(context, _auditResult),
           ),
         ],
       ),
@@ -244,7 +305,9 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
             ),
             const SizedBox(height: 8),
             ...riskyDevices.take(3).map((dev) {
-              final topVuln = dev.vulnerabilities.first;
+              final sortedVulns = List<SecurityVulnerability>.from(dev.vulnerabilities)
+                ..sort((a, b) => b.riskLevel.priority.compareTo(a.riskLevel.priority));
+              final topVuln = sortedVulns.first;
               return Card(
                 elevation: 0.6,
                 margin: const EdgeInsets.only(bottom: 8),
@@ -284,7 +347,7 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
                           device: dev,
                           gatewayIp: widget.networkContext?.gatewayIp,
                           isDemoMode: widget.isDemoMode,
-                          onDeviceUpdated: widget.onDeviceUpdated,
+                          onDeviceUpdated: _onLocalDeviceUpdated,
                         ),
                       ),
                     );
@@ -318,7 +381,7 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
               ),
               const SizedBox(width: 10),
               OutlinedButton.icon(
-                onPressed: () => ReportModal.show(context, widget.auditResult),
+                onPressed: () => ReportModal.show(context, _auditResult),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: primaryWarm,
                   side: const BorderSide(color: Color(0xFFD7CCC8)),
@@ -442,7 +505,29 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
               child: OutlinedButton.icon(
                 onPressed: () {
                   widget.onTrustAll?.call();
-                  setState(() => _allTrustedConfirmed = true);
+                  final nextDevices =
+                      _devices.map((d) => d.copyWith(isTrusted: true)).toList();
+                  final ctx = widget.networkContext;
+                  final nextAudit = SecurityScoringService.evaluateNetworkHealth(
+                    subnet: ctx?.subnetPrefix ?? _auditResult.subnet,
+                    localIp: ctx?.localIp ?? _auditResult.localIp,
+                    gatewayIp: ctx?.gatewayIp ?? _auditResult.gatewayIp,
+                    wifiSsid: widget.isDemoMode
+                        ? 'Demo-SmartHome-WiFi'
+                        : (ctx?.wifiSsid ?? _auditResult.wifiSsid ?? 'Home Wi-Fi'),
+                    devices: nextDevices,
+                  );
+                  setState(() {
+                    _allTrustedConfirmed = true;
+                    _devices = nextDevices;
+                    _auditResult = nextAudit;
+                    _diffResult = const ScanDiffResult(
+                      isFirstBaseline: false,
+                      newUntrustedIps: {},
+                      offlineDeviceNames: [],
+                      newlyExposedPortAlerts: [],
+                    );
+                  });
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(isZh

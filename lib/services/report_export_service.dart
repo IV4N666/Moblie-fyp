@@ -4,10 +4,24 @@ import '../models/security_model.dart';
 import 'vulnerability_db.dart';
 
 class ReportExportService {
-  static String escapeCsvField(String s) => '"${s.replaceAll('"', '""')}"';
+  static String escapeCsvField(String s) {
+    final cleaned = s.replaceAll('\r', ' ').replaceAll('\n', ' ');
+    final trimmed = cleaned.trimLeft();
+    final isFormula = RegExp(r'^[=+\-@\t\r]').hasMatch(trimmed) &&
+        num.tryParse(trimmed) == null;
+    final safe = isFormula ? "'$cleaned" : cleaned;
+    return '"${safe.replaceAll('"', '""')}"';
+  }
 
-  static String escapeMdCell(String s) =>
-      s.replaceAll('|', r'\|').replaceAll('\n', ' ');
+  static String escapeMdCell(String s) => s
+      .replaceAll('\r', ' ')
+      .replaceAll('\n', ' ')
+      .replaceAll('|', r'\|')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('`', "'")
+      .replaceAll('[', r'\[')
+      .replaceAll(']', r'\]');
 
   /// Generates a comprehensive, professional Markdown Network Security Audit Report
   static String generateMarkdownReport(NetworkAuditResult audit) {
@@ -17,8 +31,8 @@ class ReportExportService {
     buffer.writeln('# 🛡️ Wi-Fi Security Guardian — Network Security Audit Report');
     buffer.writeln();
     buffer.writeln('**Generated on:** $dateStr');
-    buffer.writeln('**Target Network (SSID):** ${audit.wifiSsid ?? "Unknown"}');
-    buffer.writeln('**Subnet:** ${audit.subnet}.0/24');
+    buffer.writeln('**Target Network (SSID):** ${escapeMdCell(audit.wifiSsid ?? "Unknown")}');
+    buffer.writeln('**Subnet:** ${escapeMdCell(audit.subnet)}.0/24');
     buffer.writeln('**Gateway Router IP:** ${audit.gatewayIp ?? "N/A"}');
     buffer.writeln('**Auditor Device IP:** ${audit.localIp}');
     buffer.writeln();
@@ -80,10 +94,10 @@ class ReportExportService {
         final devScore = device.securityScore;
         final tier = SecurityTierExtension.fromScore(devScore);
 
-        buffer.writeln('### Device $itemCounter: ${device.displayName} (`${device.ip}`)');
+        buffer.writeln('### Device $itemCounter: ${escapeMdCell(device.displayName)} (`${device.ip}`)');
         buffer.writeln('- **Category:** ${device.categoryDisplayName}');
         buffer.writeln('- **MAC Address:** ${device.macAddress ?? "Unknown"}');
-        buffer.writeln('- **Manufacturer:** ${device.vendor}');
+        buffer.writeln('- **Manufacturer:** ${escapeMdCell(device.vendor)}');
         buffer.writeln('- **Round-Trip Latency:** ${device.responseTimeMs} ms');
         buffer.writeln('- **Device Security Score:** **$devScore / 100 (${tier.displayName})**');
         buffer.writeln();
@@ -101,7 +115,7 @@ class ReportExportService {
         if (banners.isNotEmpty) {
           buffer.writeln('**Observed Service Banners:**');
           for (final p in banners) {
-            buffer.writeln('  - Port `${p.port}`: `${p.banner}`');
+            buffer.writeln('  - Port `${p.port}`: `${escapeMdCell(p.banner!)}`');
           }
           buffer.writeln();
         }
@@ -266,7 +280,7 @@ class ReportExportService {
 
     buffer.writeln('<div class="header">');
     buffer.writeln('<h1>🛡️ Wi-Fi Security Guardian — Audit Report</h1>');
-    buffer.writeln('<p>Generated: $dateStr | Network: ${_esc(audit.wifiSsid ?? "Local Wi-Fi")} (${audit.subnet}.0/24)</p>');
+    buffer.writeln('<p>Generated: $dateStr | Network: ${_esc(audit.wifiSsid ?? "Local Wi-Fi")} (${_esc(audit.subnet)}.0/24)</p>');
     buffer.writeln('</div>');
 
     buffer.writeln('<div class="content">');
@@ -365,6 +379,7 @@ class ReportExportService {
         .replaceAll('&', '&amp;')
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;');
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
   }
 }

@@ -36,6 +36,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   NetworkContext? _networkContext;
   bool _isScanning = false;
+  bool _isStartingScan = false;
   double _scanProgress = 0.0;
   String _scanStatusText = 'Ready to scan your home network';
   int _score = 100;
@@ -156,17 +157,33 @@ class _DashboardScreenState extends State<DashboardScreen> {
       devices: nextDevices,
     );
 
+    ScanDiffResult? nextDiff = _lastDiff;
+    if (updated.isTrusted &&
+        nextDiff != null &&
+        nextDiff.newUntrustedIps.contains(updated.ip)) {
+      final remaining = Set<String>.from(nextDiff.newUntrustedIps)
+        ..remove(updated.ip);
+      nextDiff = ScanDiffResult(
+        isFirstBaseline: nextDiff.isFirstBaseline,
+        newUntrustedIps: remaining,
+        offlineDeviceNames: nextDiff.offlineDeviceNames,
+        newlyExposedPortAlerts: nextDiff.newlyExposedPortAlerts,
+      );
+    }
+
     if (mounted) {
       setState(() {
         _devices = nextDevices;
         _score = audit.overallScore;
         _lastAuditResult = audit;
+        _lastDiff = nextDiff;
       });
     }
   }
 
   Future<void> _startNetworkScan() async {
-    if (_isScanning) return;
+    if (_isScanning || _isStartingScan) return;
+    _isStartingScan = true;
     final isZh = _settingsService.isChinese;
 
     if (_isDemoMode) {
@@ -180,7 +197,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
       });
 
       await Future.delayed(const Duration(milliseconds: 550));
-      if (!mounted) return;
+      if (!mounted) {
+        _isStartingScan = false;
+        return;
+      }
 
       setState(() {
         _scanProgress = 0.72;
@@ -190,6 +210,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       });
 
       await Future.delayed(const Duration(milliseconds: 550));
+      _isStartingScan = false;
       if (!mounted) return;
 
       final demoDevices = ScannerService.getDemoDevices(
@@ -203,20 +224,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
         devices: demoDevices,
       );
 
-      _historyService.recordAudit(
-        score: audit.overallScore,
-        totalDevices: demoDevices.length,
-        riskyDevices: demoDevices.where((d) => d.hasIssues).length,
-        wifiSsid: 'Demo-SmartHome-WiFi',
-      );
-
+      // Keep Demo Mode strictly isolated from real HistoryService / home whitelist
       setState(() {
         _devices = demoDevices;
         _score = audit.overallScore;
         _lastAuditResult = audit;
-        _lastDiff = _historyService.evaluateAndUpdateBaseline(
-          demoDevices,
-          persistUpdate: false,
+        _lastDiff = const ScanDiffResult(
+          isFirstBaseline: true,
+          newUntrustedIps: {},
+          offlineDeviceNames: [],
+          newlyExposedPortAlerts: [],
         );
         _isScanning = false;
         _hasCompletedScan = true;
@@ -227,91 +244,111 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return;
     }
 
-    if (!_settingsService.hasAcceptedTerms) {
-      final agreed = await _showAuthorizedNetworkConsentDialog(isZh);
-      if (!agreed || !mounted) return;
-      _settingsService.acceptTerms();
-    }
+    try {
+      if (!_settingsService.hasAcceptedTerms) {
+        final agreed = await _showAuthorizedNetworkConsentDialog(isZh);
+        if (!agreed || !mounted) return;
+        _settingsService.acceptTerms();
+      }
 
-    final ctx = await _netInfoService.getCurrentNetworkContext();
-    setState(() {
-      _networkContext = ctx;
-      _isScanning = true;
-      _scanProgress = 0.0;
-      _scanStatusText = isZh
-          ? '正在扫描 ${ctx.wifiSsid} 上的家庭设备...'
-          : 'Scanning devices on ${ctx.wifiSsid}...';
-      _devices = [];
-      _score = 100;
-    });
-
-    final results = await _scannerService.scanSubnet(
-      subnetPrefix: ctx.subnetPrefix,
-      localIp: ctx.localIp,
-      gatewayIp: ctx.gatewayIp,
-      networkContext: ctx,
-      onProgress: (progress) {
-        if (mounted) {
-          setState(() {
-            _scanProgress = progress.ratio;
-            _scanStatusText = progress.isCancelled
-                ? (isZh
-                    ? '已暂停扫描，正在显示已发现的设备...'
-                    : 'Scan paused. Displaying discovered devices...')
-                : (isZh
-                    ? '正在检查 ${progress.currentScanningIp} (${(progress.ratio * 100).toInt()}%) • 已发现 ${progress.devicesFound} 台'
-                    : 'Inspecting ${progress.currentScanningIp} (${(progress.ratio * 100).toInt()}%) • ${progress.devicesFound} devices');
-          });
-        }
-      },
-    );
-
-    final audit = SecurityScoringService.evaluateNetworkHealth(
-      subnet: ctx.subnetPrefix,
-      localIp: ctx.localIp,
-      gatewayIp: ctx.gatewayIp,
-      wifiSsid: ctx.wifiSsid,
-      devices: results,
-    );
-
-    _historyService.recordAudit(
-      score: audit.overallScore,
-      totalDevices: results.length,
-      riskyDevices: results.where((d) => d.hasIssues).length,
-      wifiSsid: ctx.wifiSsid,
-    );
-
-    final diff = _historyService.evaluateAndUpdateBaseline(
-      results,
-      persistUpdate: true,
-    );
-    if (_settingsService.watchdogEnabled) {
-      AndroidLanBridge.syncWatchdogBaseline(
-        results.map((d) => d.ip).toList(),
-        isZh: isZh,
-      );
-    }
-
-    if (mounted) {
+      final ctx = await _netInfoService.getCurrentNetworkContext();
+      if (!mounted) return;
       setState(() {
-        _devices = results;
-        _score = audit.overallScore;
-        _lastAuditResult = audit;
-        _lastDiff = diff;
-        _isScanning = false;
-        _hasCompletedScan = true;
+        _networkContext = ctx;
+        _isScanning = true;
+        _scanProgress = 0.0;
         _scanStatusText = isZh
-            ? '扫描完成：共发现 ${results.length} 台在线设备。'
-            : 'Scan completed. Found ${results.length} active devices.';
+            ? '正在扫描 ${ctx.wifiSsid} 上的家庭设备...'
+            : 'Scanning devices on ${ctx.wifiSsid}...';
+        _devices = [];
+        _score = 100;
       });
-      if (!_isDemoMode && results.isNotEmpty) {
-        _openScanSummary();
+
+      final results = await _scannerService.scanSubnet(
+        subnetPrefix: ctx.subnetPrefix,
+        localIp: ctx.localIp,
+        gatewayIp: ctx.gatewayIp,
+        networkContext: ctx,
+        onProgress: (progress) {
+          if (mounted) {
+            setState(() {
+              _scanProgress = progress.ratio;
+              _scanStatusText = progress.isCancelled
+                  ? (isZh
+                      ? '已暂停扫描，正在显示已发现的设备...'
+                      : 'Scan paused. Displaying discovered devices...')
+                  : (isZh
+                      ? '正在检查 ${progress.currentScanningIp} (${(progress.ratio * 100).toInt()}%) • 已发现 ${progress.devicesFound} 台'
+                      : 'Inspecting ${progress.currentScanningIp} (${(progress.ratio * 100).toInt()}%) • ${progress.devicesFound} devices');
+            });
+          }
+        },
+      );
+
+      final audit = SecurityScoringService.evaluateNetworkHealth(
+        subnet: ctx.subnetPrefix,
+        localIp: ctx.localIp,
+        gatewayIp: ctx.gatewayIp,
+        wifiSsid: ctx.wifiSsid,
+        devices: results,
+      );
+
+      ScanDiffResult? diff;
+      if (results.isNotEmpty) {
+        _historyService.recordAudit(
+          score: audit.overallScore,
+          totalDevices: results.length,
+          riskyDevices: results.where((d) => d.hasIssues).length,
+          wifiSsid: ctx.wifiSsid,
+        );
+        diff = _historyService.evaluateAndUpdateBaseline(
+          results,
+          persistUpdate: true,
+        );
+        if (_settingsService.watchdogEnabled) {
+          AndroidLanBridge.syncWatchdogBaseline(
+            results.map((d) => d.ip).toList(),
+            homeSubnet: ctx.subnetPrefix,
+            isZh: isZh,
+          );
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _devices = results;
+          _score = audit.overallScore;
+          _lastAuditResult = audit;
+          _lastDiff = diff;
+          _isScanning = false;
+          _hasCompletedScan = true;
+          _scanStatusText = isZh
+              ? '扫描完成：共发现 ${results.length} 台在线设备。'
+              : 'Scan completed. Found ${results.length} active devices.';
+        });
+        if (!_isDemoMode && results.isNotEmpty) {
+          _openScanSummary();
+        }
+      }
+    } finally {
+      _isStartingScan = false;
+      if (mounted && _isScanning) {
+        setState(() => _isScanning = false);
       }
     }
   }
 
   void _trustAllCurrentDevices() {
-    _historyService.trustAllDevices(_devices);
+    if (!_isDemoMode) {
+      _historyService.trustAllDevices(_devices);
+      if (_settingsService.watchdogEnabled) {
+        AndroidLanBridge.syncWatchdogBaseline(
+          _devices.map((d) => d.ip).toList(),
+          homeSubnet: _networkContext?.subnetPrefix ?? '',
+          isZh: _settingsService.isChinese,
+        );
+      }
+    }
     final updatedList = _devices.map((d) => d.copyWith(isTrusted: true)).toList();
     final ctx = _networkContext;
     final audit = SecurityScoringService.evaluateNetworkHealth(
@@ -365,12 +402,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
         await Permission.notification.request();
       } catch (_) {}
     }
-    final knownIps = _devices.map((d) => d.ip).toList();
+    // Never leak simulated Demo Mode IPs into the real Android background Watchdog baseline
+    final knownIps = _isDemoMode
+        ? const <String>[]
+        : _devices.map((d) => d.ip).toList();
     if (Platform.isAndroid) {
       await AndroidLanBridge.setWatchdogEnabled(
         next,
         intervalHours: 6,
         knownIps: knownIps,
+        homeSubnet: _isDemoMode ? '' : (_networkContext?.subnetPrefix ?? ''),
         isZh: isZh,
       );
     }
@@ -407,111 +448,127 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
       builder: (ctx) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
-        child: FutureBuilder<GatewaySecurityReport>(
-          future: future,
-          builder: (context, snap) {
-            if (!snap.hasData) {
-              return SizedBox(
-                height: 150,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const CircularProgressIndicator(color: primaryWarm),
-                    const SizedBox(height: 12),
-                    Text(
+        child: SingleChildScrollView(
+          child: FutureBuilder<GatewaySecurityReport>(
+            future: future,
+            builder: (context, snap) {
+              if (snap.hasError) {
+                return SizedBox(
+                  height: 140,
+                  child: Center(
+                    child: Text(
                       isZh
-                          ? '正在检测路由器 HTTPS 加密与 DNS 防劫持...'
-                          : 'Checking router HTTPS encryption & DNS hijack...',
+                          ? '无法完成网关自检，请确认手机已连接家庭 Wi-Fi。'
+                          : 'Could not complete gateway check. Please verify Wi-Fi connection.',
+                      textAlign: TextAlign.center,
                       style: const TextStyle(color: deepMocha, fontSize: 13),
                     ),
-                  ],
-                ),
-              );
-            }
-            final r = snap.data!;
-            final adminBad =
-                r.adminStatus == GatewayAdminStatus.httpCleartextOnly;
-            final dnsBad = r.dnsStatus == DnsSecurityStatus.hijackDetected ||
-                r.dnsStatus == DnsSecurityStatus.unknownExternal;
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      r.hasRisk
-                          ? Icons.gpp_maybe_outlined
-                          : Icons.verified_user_outlined,
-                      color: r.hasRisk
-                          ? const Color(0xFFD97706)
-                          : const Color(0xFF2D6A4F),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
+                  ),
+                );
+              }
+              if (!snap.hasData) {
+                return SizedBox(
+                  height: 150,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const CircularProgressIndicator(color: primaryWarm),
+                      const SizedBox(height: 12),
+                      Text(
                         isZh
-                            ? '网关 HTTPS 与 DNS 防劫持自检'
-                            : 'Gateway HTTPS & DNS Self-Check',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: deepMocha,
+                            ? '正在检测路由器 HTTPS 加密与 DNS 防劫持...'
+                            : 'Checking router HTTPS encryption & DNS hijack...',
+                        style: const TextStyle(color: deepMocha, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              final r = snap.data!;
+              final adminBad =
+                  r.adminStatus == GatewayAdminStatus.httpCleartextOnly;
+              final dnsBad = r.dnsStatus == DnsSecurityStatus.hijackDetected ||
+                  r.dnsStatus == DnsSecurityStatus.unknownExternal;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        r.hasRisk
+                            ? Icons.gpp_maybe_outlined
+                            : Icons.verified_user_outlined,
+                        color: r.hasRisk
+                            ? const Color(0xFFD97706)
+                            : const Color(0xFF2D6A4F),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          isZh
+                              ? '网关 HTTPS 与 DNS 防劫持自检'
+                              : 'Gateway HTTPS & DNS Self-Check',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: deepMocha,
+                          ),
                         ),
                       ),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded, color: softBrown),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      adminBad ? Icons.lock_open_rounded : Icons.lock_outline,
+                      color: adminBad
+                          ? const Color(0xFFC53030)
+                          : const Color(0xFF2D6A4F),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close_rounded, color: softBrown),
-                      onPressed: () => Navigator.pop(ctx),
+                    title: Text(
+                      isZh
+                          ? '路由器管理后台 (${r.gatewayIp})'
+                          : 'Router Admin Portal (${r.gatewayIp})',
+                      style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.bold,
+                          color: deepMocha),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    adminBad ? Icons.lock_open_rounded : Icons.lock_outline,
-                    color: adminBad
-                        ? const Color(0xFFC53030)
-                        : const Color(0xFF2D6A4F),
+                    subtitle: Text(
+                      r.adminSummary(isZh),
+                      style: const TextStyle(fontSize: 12, height: 1.35),
+                    ),
                   ),
-                  title: Text(
-                    isZh
-                        ? '路由器管理后台 (${r.gatewayIp})'
-                        : 'Router Admin Portal (${r.gatewayIp})',
-                    style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.bold,
-                        color: deepMocha),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      dnsBad ? Icons.warning_amber_rounded : Icons.dns_outlined,
+                      color: dnsBad
+                          ? const Color(0xFFC53030)
+                          : const Color(0xFF2D6A4F),
+                    ),
+                    title: Text(
+                      isZh ? 'DNS 劫持与解析器自检' : 'DNS Hijack & Resolver Check',
+                      style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.bold,
+                          color: deepMocha),
+                    ),
+                    subtitle: Text(
+                      '${r.dnsSummary(isZh)}${r.dnsServers.isNotEmpty ? "\nDNS: ${r.dnsServers.join(', ')}" : ""}',
+                      style: const TextStyle(fontSize: 12, height: 1.35),
+                    ),
                   ),
-                  subtitle: Text(
-                    r.adminSummary(isZh),
-                    style: const TextStyle(fontSize: 12, height: 1.35),
-                  ),
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    dnsBad ? Icons.warning_amber_rounded : Icons.dns_outlined,
-                    color: dnsBad
-                        ? const Color(0xFFC53030)
-                        : const Color(0xFF2D6A4F),
-                  ),
-                  title: Text(
-                    isZh ? 'DNS 劫持与解析器自检' : 'DNS Hijack & Resolver Check',
-                    style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.bold,
-                        color: deepMocha),
-                  ),
-                  subtitle: Text(
-                    '${r.dnsSummary(isZh)}${r.dnsServers.isNotEmpty ? "\nDNS: ${r.dnsServers.join(', ')}" : ""}',
-                    style: const TextStyle(fontSize: 12, height: 1.35),
-                  ),
-                ),
-              ],
-            );
-          },
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -681,8 +738,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
     );
 
+    if (!mounted) return;
     if (newName != null) {
-      _historyService.setCustomAlias(device.ip, newName);
+      if (!_isDemoMode) {
+        _historyService.setCustomAlias(device.ip, newName);
+      }
       _handleDeviceUpdated(
         newName.isEmpty
             ? device.copyWith(clearCustomAlias: true)

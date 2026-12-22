@@ -33,37 +33,43 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
   }
 
   Future<void> _runDeepCameraScan() async {
+    if (_isScanning || widget.currentDevices.isEmpty) return;
     final isZh = AppSettingsService().isChinese;
     setState(() => _isScanning = true);
 
-    HiddenCameraScanReport freshReport;
-    if (widget.isDemoMode || widget.currentDevices.isEmpty) {
-      await Future.delayed(const Duration(milliseconds: 550));
-      freshReport =
-          HiddenCameraService.analyzeFromInventory(widget.currentDevices);
-    } else {
-      freshReport =
-          await HiddenCameraService.deepScanInventory(widget.currentDevices);
-    }
+    try {
+      HiddenCameraScanReport freshReport;
+      if (widget.isDemoMode) {
+        await Future.delayed(const Duration(milliseconds: 550));
+        freshReport =
+            HiddenCameraService.analyzeFromInventory(widget.currentDevices);
+      } else {
+        freshReport =
+            await HiddenCameraService.deepScanInventory(widget.currentDevices);
+      }
 
-    if (mounted) {
-      setState(() {
-        _report = freshReport;
-        _isScanning = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_report.hasHiddenCameras
-              ? (isZh
-                  ? '深度探测发现 ${_report.streamCount} 个摄像头或视频流服务！'
-                  : 'Found ${_report.streamCount} active camera/surveillance endpoint(s)!')
-              : (isZh
-                  ? '深度探测完成：当前 Wi-Fi 未发现可疑监控视频流端口。'
-                  : 'Deep probe complete: No exposed RTSP/DVR/MJPEG camera streams found.')),
-          backgroundColor:
-              _report.hasHiddenCameras ? Colors.red.shade800 : primaryWarm,
-        ),
-      );
+      if (mounted) {
+        setState(() {
+          _report = freshReport;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_report.hasHiddenCameras
+                ? (isZh
+                    ? '深度探测发现 ${_report.streamCount} 个摄像头或视频流服务！'
+                    : 'Found ${_report.streamCount} active camera/surveillance endpoint(s)!')
+                : (isZh
+                    ? '深度探测完成：当前 Wi-Fi 未发现可疑监控视频流端口。'
+                    : 'Deep probe complete: No exposed RTSP/DVR/MJPEG camera streams found.')),
+            backgroundColor:
+                _report.hasHiddenCameras ? Colors.red.shade800 : primaryWarm,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isScanning = false);
+      }
     }
   }
 
@@ -87,7 +93,8 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
             tooltip: isZh ? '深度重扫摄像头端口' : 'Deep Re-scan Camera Ports',
-            onPressed: _isScanning ? null : _runDeepCameraScan,
+            onPressed:
+                (_isScanning || !hasScannedHosts) ? null : _runDeepCameraScan,
           )
         ],
       ),
@@ -220,7 +227,7 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
-                    onPressed: _runDeepCameraScan,
+                    onPressed: hasScannedHosts ? _runDeepCameraScan : null,
                     style: OutlinedButton.styleFrom(
                       foregroundColor: primaryWarm,
                       side: const BorderSide(color: Color(0xFFD7CCC8)),
@@ -281,8 +288,15 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                     ),
                     child: Column(
                       children: [
-                        Icon(Icons.check_circle_outline_rounded,
-                            size: 48, color: Colors.green.shade600),
+                        Icon(
+                          !hasScannedHosts
+                              ? Icons.wifi_find_rounded
+                              : Icons.check_circle_outline_rounded,
+                          size: 48,
+                          color: !hasScannedHosts
+                              ? const Color(0xFFC88A2E)
+                              : Colors.green.shade600,
+                        ),
                         const SizedBox(height: 12),
                         Text(
                           !hasScannedHosts
@@ -295,9 +309,13 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          isZh
-                              ? '已扫描设备均为普通终端（手机、电脑、路由器等），未发现未加密的监控推流服务。'
-                              : 'All discovered devices are normal endpoints without exposed surveillance feeds.',
+                          !hasScannedHosts
+                              ? (isZh
+                                  ? '请先返回首页运行一次家庭 Wi-Fi 扫描，再来排查联网摄像头与监控流端口。'
+                                  : 'Return to the dashboard and run a Wi-Fi scan first to inspect connected cameras.')
+                              : (isZh
+                                  ? '已扫描设备均为普通终端（手机、电脑、路由器等），未发现未加密的监控推流服务。'
+                                  : 'All discovered devices are normal endpoints without exposed surveillance feeds.'),
                           textAlign: TextAlign.center,
                           style: TextStyle(
                               fontSize: 13, color: Colors.grey.shade600),

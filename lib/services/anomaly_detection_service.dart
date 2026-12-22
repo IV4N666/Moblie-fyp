@@ -191,7 +191,9 @@ class AnomalyDetectionService {
 
     // Baseline 3: Gateway Router with legacy / excessive exposed management
     if (device.category == DeviceCategory.gateway) {
-      if (openPortNums.contains(23) || openPortNums.contains(21)) {
+      if (openPortNums.contains(23) ||
+          openPortNums.contains(2323) ||
+          openPortNums.contains(21)) {
         findings.add(const AnomalyFinding(
           title: 'Legacy Cleartext Management on Primary Gateway',
           titleZh: '家庭主路由器开启过时的明文管理服务',
@@ -203,6 +205,19 @@ class AnomalyDetectionService {
           anomalyConfidence: 0.89,
         ));
         riskAccumulator += 0.50;
+      }
+      if (openPortNums.contains(6379) || openPortNums.contains(27017)) {
+        findings.add(const AnomalyFinding(
+          title: 'Exposed Unauthenticated Database on Gateway',
+          titleZh: '路由器异常暴露未授权数据库端口',
+          description:
+              'Home gateway router should never expose Redis or MongoDB ports to the LAN.',
+          descriptionZh:
+              '家用路由器不应开放 Redis 或 MongoDB 数据库端口，请排查固件异常。',
+          severity: AnomalySeverity.critical,
+          anomalyConfidence: 0.92,
+        ));
+        riskAccumulator += 0.55;
       }
       if (openPortNums.contains(1900)) {
         findings.add(const AnomalyFinding(
@@ -255,6 +270,26 @@ class AnomalyDetectionService {
       }
     }
 
+    // Baseline 4B: Computer exposing Telnet backdoor or unauthenticated LAN database
+    if (device.category == DeviceCategory.computer) {
+      if (openPortNums.contains(23) ||
+          openPortNums.contains(2323) ||
+          openPortNums.contains(6379) ||
+          openPortNums.contains(27017)) {
+        findings.add(const AnomalyFinding(
+          title: 'High-Risk Unencrypted Backdoor or Database on PC',
+          titleZh: '电脑在局域网中暴露高危明文终端或无密码数据库',
+          description:
+              'A home computer is listening on Telnet, Redis, or MongoDB across the Wi-Fi LAN instead of binding to localhost.',
+          descriptionZh:
+              '电脑对整个家庭 Wi-Fi 开放了 Telnet、Redis 或 MongoDB 端口，建议立刻绑定仅本机访问或关闭服务。',
+          severity: AnomalySeverity.critical,
+          anomalyConfidence: 0.90,
+        ));
+        riskAccumulator += 0.50;
+      }
+    }
+
     // Baseline 5: Unidentified / Untrusted device exposing insecure ports
     if (device.category == DeviceCategory.unknown &&
         !device.isTrusted &&
@@ -289,10 +324,12 @@ class AnomalyDetectionService {
 
     final ruleScore = riskAccumulator.clamp(0.0, 1.0);
     final ml = LocalAiForest.predict(device);
-    final finalAnomalyScore = ml != null
-        ? max(ruleScore, (ruleScore * 0.65) + (ml.anomalyScore * 0.35))
-            .clamp(0.0, 1.0)
-        : ruleScore;
+    double finalAnomalyScore = ruleScore;
+    if (ml != null) {
+      final blended = (ruleScore * 0.65) + (ml.anomalyScore * 0.35);
+      final mlElevated = ml.confidence >= 0.55 ? (ml.anomalyScore * 0.85) : 0.0;
+      finalAnomalyScore = max(ruleScore, max(blended, mlElevated)).clamp(0.0, 1.0);
+    }
     final featureSummary =
         'vec=[role:${device.category.name}, open:${device.openPorts.length}, cleartext:$insecurePorts, rtt:${device.responseTimeMs}ms, trusted:${device.isTrusted ? 1 : 0}]'
         '${ml != null ? " • RF-AI:${(ml.anomalyScore * 100).round()}% (conf ${(ml.confidence * 100).round()}%)" : ""}';

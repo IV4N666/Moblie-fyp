@@ -105,6 +105,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
       ),
     );
 
+    if (!mounted) return;
     if (newName != null) {
       setState(() {
         if (newName.isEmpty) {
@@ -113,7 +114,9 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
           _currentDevice = _currentDevice.copyWith(customAlias: newName);
         }
       });
-      _historyService.setCustomAlias(_currentDevice.ip, newName);
+      if (!widget.isDemoMode) {
+        _historyService.setCustomAlias(_currentDevice.ip, newName);
+      }
       _notifyParent();
     }
   }
@@ -123,7 +126,9 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     setState(() {
       _currentDevice = _currentDevice.copyWith(isTrusted: newTrust);
     });
-    _historyService.setDeviceTrusted(_currentDevice.ip, newTrust);
+    if (!widget.isDemoMode) {
+      _historyService.setDeviceTrusted(_currentDevice.ip, newTrust);
+    }
     _notifyParent();
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -142,95 +147,113 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
   }
 
   Future<void> _recheckDevice(bool isZh) async {
+    if (_isRechecking) return;
     setState(() {
       _isRechecking = true;
     });
 
-    if (widget.isDemoMode) {
-      // Interactive Demo Verification: resolve vulnerabilities whose checklists were completed!
-      await Future.delayed(const Duration(milliseconds: 550));
-      final remainingVulns = <SecurityVulnerability>[];
-      final resolvedPorts = <int>{};
+    try {
+      if (widget.isDemoMode) {
+        // Interactive Demo Verification: resolve vulnerabilities whose checklists were completed!
+        await Future.delayed(const Duration(milliseconds: 550));
+        final remainingVulns = <SecurityVulnerability>[];
+        final resolvedPorts = <int>{};
 
-      for (final v in _currentDevice.vulnerabilities) {
-        final done = _historyService.isVulnerabilityChecklistComplete(
-          _currentDevice.ip,
-          v.id,
-          v.howToFixSteps.length,
-        );
-        if (done) {
-          resolvedPorts.add(v.affectedPort);
-        } else {
-          remainingVulns.add(v);
+        for (final v in _currentDevice.vulnerabilities) {
+          final done = _historyService.isVulnerabilityChecklistComplete(
+            _currentDevice.ip,
+            v.id,
+            v.howToFixSteps.length,
+          );
+          if (done) {
+            resolvedPorts.add(v.affectedPort);
+          } else {
+            remainingVulns.add(v);
+          }
         }
+
+        final remainingPorts = _currentDevice.openPorts
+            .where((p) => !resolvedPorts.contains(p.port))
+            .toList();
+
+        if (mounted) {
+          setState(() {
+            _currentDevice = _currentDevice.copyWith(
+              openPorts: remainingPorts,
+              vulnerabilities: remainingVulns,
+            );
+            _isRechecking = false;
+          });
+          _notifyParent();
+
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(resolvedPorts.isNotEmpty
+                  ? (isZh
+                      ? '验证通过！已修复 ${resolvedPorts.length} 项隐患，设备安全分已提升 🎉'
+                      : 'Verified! ${resolvedPorts.length} fixed service(s) closed — score updated! 🎉')
+                  : (remainingVulns.isEmpty
+                      ? (isZh ? '这台设备非常安全！' : 'Device is completely secure!')
+                      : (isZh
+                          ? '仍有 ${remainingVulns.length} 项待处理（先勾选下方修复步骤再点击验证即可体验修复效果）'
+                          : '${remainingVulns.length} risk(s) active (check off fix steps below, then tap Re-Check to verify!).'))),
+              backgroundColor: remainingVulns.isEmpty
+                  ? const Color(0xFF2D6A4F)
+                  : const Color(0xFFD97706),
+            ),
+          );
+        }
+        return;
       }
 
-      final remainingPorts = _currentDevice.openPorts
-          .where((p) => !resolvedPorts.contains(p.port))
-          .toList();
+      final updated = await _scannerService.recheckHost(
+        ip: _currentDevice.ip,
+        mac: _currentDevice.macAddress,
+        hostname: _currentDevice.hostname,
+        customAlias: _currentDevice.customAlias,
+        isTrusted: _currentDevice.isTrusted,
+        category: _currentDevice.category,
+        vendor: _currentDevice.vendor,
+        gatewayIp: widget.gatewayIp ?? '192.168.1.1',
+      );
 
       if (mounted) {
         setState(() {
-          _currentDevice = _currentDevice.copyWith(
-            openPorts: remainingPorts,
-            vulnerabilities: remainingVulns,
-          );
+          _currentDevice = updated;
           _isRechecking = false;
         });
         _notifyParent();
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(resolvedPorts.isNotEmpty
+            content: Text(updated.hasIssues
                 ? (isZh
-                    ? '验证通过！已修复 ${resolvedPorts.length} 项隐患，设备安全分已提升 🎉'
-                    : 'Verified! ${resolvedPorts.length} fixed service(s) closed — score updated! 🎉')
-                : (remainingVulns.isEmpty
-                    ? (isZh ? '这台设备非常安全！' : 'Device is completely secure!')
-                    : (isZh
-                        ? '仍有 ${remainingVulns.length} 项待处理（先勾选下方修复步骤再点击验证即可体验修复效果）'
-                        : '${remainingVulns.length} risk(s) active (check off fix steps below, then tap Re-Check to verify!).'))),
-            backgroundColor: remainingVulns.isEmpty
-                ? const Color(0xFF2D6A4F)
-                : const Color(0xFFD97706),
+                    ? '复检完成：仍检测到 ${updated.vulnerabilities.length} 项活跃风险'
+                    : 'Re-check complete: ${updated.vulnerabilities.length} active risk(s) detected.')
+                : (isZh
+                    ? '复检完成：所有风险端口均已关闭，设备已安全！🎉'
+                    : 'Re-check complete: Device is fully secured! 🎉')),
+            backgroundColor: updated.hasIssues
+                ? const Color(0xFFD97706)
+                : const Color(0xFF2D6A4F),
           ),
         );
       }
-      return;
-    }
-
-    final updated = await _scannerService.recheckHost(
-      ip: _currentDevice.ip,
-      mac: _currentDevice.macAddress,
-      hostname: _currentDevice.hostname,
-      customAlias: _currentDevice.customAlias,
-      isTrusted: _currentDevice.isTrusted,
-      category: _currentDevice.category,
-      vendor: _currentDevice.vendor,
-      gatewayIp: widget.gatewayIp ?? '192.168.1.1',
-    );
-
-    if (mounted) {
-      setState(() {
-        _currentDevice = updated;
-        _isRechecking = false;
-      });
-      _notifyParent();
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(updated.hasIssues
-              ? (isZh
-                  ? '复检完成：仍检测到 ${updated.vulnerabilities.length} 项活跃风险'
-                  : 'Re-check complete: ${updated.vulnerabilities.length} active risk(s) detected.')
-              : (isZh
-                  ? '复检完成：所有风险端口均已关闭，设备已安全！🎉'
-                  : 'Re-check complete: Device is fully secured! 🎉')),
-          backgroundColor: updated.hasIssues
-              ? const Color(0xFFD97706)
-              : const Color(0xFF2D6A4F),
-        ),
-      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(isZh
+                ? '复检失败：设备暂时无响应或网络已切换，请稍后重试。'
+                : 'Re-check failed: device unreachable or Wi-Fi changed.'),
+            backgroundColor: const Color(0xFFD97706),
+          ),
+        );
+      }
+    } finally {
+      if (mounted && _isRechecking) {
+        setState(() => _isRechecking = false);
+      }
     }
   }
 

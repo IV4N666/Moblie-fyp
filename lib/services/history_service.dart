@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import '../models/device_model.dart';
 import 'app_settings_service.dart';
 
@@ -27,11 +28,12 @@ class AuditHistoryEntry {
 
   factory AuditHistoryEntry.fromJson(Map<String, dynamic> json) =>
       AuditHistoryEntry(
-        score: json['score'] as int,
-        timestamp: DateTime.parse(json['timestamp'] as String),
-        totalDevices: json['totalDevices'] as int,
-        riskyDevices: json['riskyDevices'] as int,
-        wifiSsid: json['wifiSsid'] as String? ?? 'Home Wi-Fi',
+        score: (json['score'] as num?)?.toInt() ?? 100,
+        timestamp: DateTime.tryParse(json['timestamp']?.toString() ?? '') ??
+            DateTime.now(),
+        totalDevices: (json['totalDevices'] as num?)?.toInt() ?? 0,
+        riskyDevices: (json['riskyDevices'] as num?)?.toInt() ?? 0,
+        wifiSsid: json['wifiSsid']?.toString() ?? 'Home Wi-Fi',
       );
 }
 
@@ -40,12 +42,14 @@ class KnownDeviceSnapshot {
   final String displayName;
   final List<int> insecurePorts;
   final DateTime lastSeen;
+  final String? macAddress;
 
   const KnownDeviceSnapshot({
     required this.ip,
     required this.displayName,
     required this.insecurePorts,
     required this.lastSeen,
+    this.macAddress,
   });
 
   Map<String, dynamic> toJson() => {
@@ -53,18 +57,20 @@ class KnownDeviceSnapshot {
         'displayName': displayName,
         'insecurePorts': insecurePorts,
         'lastSeen': lastSeen.toIso8601String(),
+        if (macAddress != null && macAddress!.isNotEmpty) 'macAddress': macAddress,
       };
 
   factory KnownDeviceSnapshot.fromJson(Map<String, dynamic> json) =>
       KnownDeviceSnapshot(
-        ip: json['ip'] as String,
-        displayName: json['displayName'] as String? ?? 'Device',
+        ip: json['ip']?.toString() ?? '',
+        displayName: json['displayName']?.toString() ?? 'Device',
         insecurePorts: (json['insecurePorts'] as List<dynamic>? ?? const [])
             .map((e) => int.tryParse(e.toString()))
             .whereType<int>()
             .toList(),
         lastSeen: DateTime.tryParse(json['lastSeen']?.toString() ?? '') ??
             DateTime.now(),
+        macAddress: json['macAddress']?.toString(),
       );
 }
 
@@ -139,7 +145,15 @@ class HistoryService {
     if (!isFirst) {
       for (final dev in currentDevices) {
         final prev = _knownBaseline[dev.ip];
-        if (prev == null && !dev.isTrusted && !_trustedIps.contains(dev.ip)) {
+        final isExplicitlyTrusted = dev.isTrusted || _trustedIps.contains(dev.ip);
+        final macChanged = prev != null &&
+            prev.macAddress != null &&
+            prev.macAddress!.isNotEmpty &&
+            dev.macAddress != null &&
+            dev.macAddress!.isNotEmpty &&
+            prev.macAddress!.toUpperCase() != dev.macAddress!.toUpperCase();
+
+        if (macChanged || (prev == null && !isExplicitlyTrusted)) {
           newUntrusted.add(dev.ip);
         } else if (prev != null) {
           final currentInsecure =
@@ -163,12 +177,15 @@ class HistoryService {
     if (persistUpdate && currentDevices.isNotEmpty) {
       final now = DateTime.now();
       for (final dev in currentDevices) {
+        // Never auto-promote untrusted strangers into the permanent home baseline
+        if (newUntrusted.contains(dev.ip)) continue;
         _knownBaseline[dev.ip] = KnownDeviceSnapshot(
           ip: dev.ip,
           displayName: dev.displayName,
           insecurePorts:
               dev.openPorts.where((p) => !p.isSecure).map((p) => p.port).toList(),
           lastSeen: now,
+          macAddress: dev.macAddress ?? _knownBaseline[dev.ip]?.macAddress,
         );
       }
       _saveToDisk();
@@ -192,6 +209,7 @@ class HistoryService {
         insecurePorts:
             dev.openPorts.where((p) => !p.isSecure).map((p) => p.port).toList(),
         lastSeen: now,
+        macAddress: dev.macAddress,
       );
     }
     _saveToDisk();
@@ -252,42 +270,60 @@ class HistoryService {
     try {
       final file = resolveAppStorageFile('guardian_history.json');
       if (!file.existsSync()) return;
-      final data = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+      final data = jsonDecode(file.readAsStringSync());
+      if (data is! Map<String, dynamic>) return;
 
-      final histList = data['history'] as List<dynamic>? ?? [];
-      _history
-        ..clear()
-        ..addAll(histList
-            .map((e) => AuditHistoryEntry.fromJson(e as Map<String, dynamic>)));
-
-      final aliases = data['aliases'] as Map<String, dynamic>? ?? {};
-      _customAliases
-        ..clear()
-        ..addAll(aliases.map((k, v) => MapEntry(k, v.toString())));
-
-      final trusted = data['trusted'] as List<dynamic>? ?? [];
-      _trustedIps
-        ..clear()
-        ..addAll(trusted.map((e) => e.toString()));
-
-      final steps = data['completedSteps'] as Map<String, dynamic>? ?? {};
-      _completedSteps.clear();
-      steps.forEach((k, v) {
-        if (v is List) {
-          _completedSteps[k] = v
-              .map((item) => int.tryParse(item.toString()))
-              .whereType<int>()
-              .toSet();
+      try {
+        final histList = data['history'] as List<dynamic>? ?? [];
+        _history.clear();
+        for (final e in histList) {
+          if (e is Map<String, dynamic>) {
+            try {
+              _history.add(AuditHistoryEntry.fromJson(e));
+            } catch (_) {}
+          }
         }
-      });
+      } catch (_) {}
 
-      final baseline = data['knownBaseline'] as Map<String, dynamic>? ?? {};
-      _knownBaseline.clear();
-      baseline.forEach((k, v) {
-        if (v is Map<String, dynamic>) {
-          _knownBaseline[k] = KnownDeviceSnapshot.fromJson(v);
-        }
-      });
+      try {
+        final aliases = data['aliases'] as Map<String, dynamic>? ?? {};
+        _customAliases
+          ..clear()
+          ..addAll(aliases.map((k, v) => MapEntry(k, v.toString())));
+      } catch (_) {}
+
+      try {
+        final trusted = data['trusted'] as List<dynamic>? ?? [];
+        _trustedIps
+          ..clear()
+          ..addAll(trusted.map((e) => e.toString()));
+      } catch (_) {}
+
+      try {
+        final steps = data['completedSteps'] as Map<String, dynamic>? ?? {};
+        _completedSteps.clear();
+        steps.forEach((k, v) {
+          if (v is List) {
+            _completedSteps[k] = v
+                .map((item) => int.tryParse(item.toString()))
+                .whereType<int>()
+                .toSet();
+          }
+        });
+      } catch (_) {}
+
+      try {
+        final baseline = data['knownBaseline'] as Map<String, dynamic>? ?? {};
+        _knownBaseline.clear();
+        baseline.forEach((k, v) {
+          if (v is Map<String, dynamic>) {
+            try {
+              final snap = KnownDeviceSnapshot.fromJson(v);
+              if (snap.ip.isNotEmpty) _knownBaseline[k] = snap;
+            } catch (_) {}
+          }
+        });
+      } catch (_) {}
     } catch (_) {}
   }
 
@@ -303,13 +339,16 @@ class HistoryService {
         baselineJson[k] = v.toJson();
       });
 
-      file.writeAsStringSync(jsonEncode({
+      final payload = jsonEncode({
         'history': _history.map((e) => e.toJson()).toList(),
         'aliases': _customAliases,
         'trusted': _trustedIps.toList(),
         'completedSteps': stepsJson,
         'knownBaseline': baselineJson,
-      }));
+      });
+      final tmp = File('${file.path}.tmp');
+      tmp.writeAsStringSync(payload, flush: true);
+      tmp.renameSync(file.path);
     } catch (_) {}
   }
 }

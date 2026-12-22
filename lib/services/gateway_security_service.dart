@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'network_info_service.dart';
 
 enum GatewayAdminStatus {
@@ -102,6 +103,14 @@ class GatewaySecurityService {
     '223.5.5.5',
     '223.6.6.6',
     '119.29.29.29',
+    '2606:4700:4700::1111',
+    '2606:4700:4700::1001',
+    '2001:4860:4860::8888',
+    '2001:4860:4860::8844',
+    '2620:fe::fe',
+    '2620:fe::9',
+    '2a10:50c0::ad1:ff',
+    '2a10:50c0::ad2:ff',
   };
 
   /// Pure evaluation helper for deterministic unit testing and live probes.
@@ -116,7 +125,7 @@ class GatewaySecurityService {
     final GatewayAdminStatus adminStatus;
     if (!httpOpen && !httpsOpen) {
       adminStatus = GatewayAdminStatus.hardened;
-    } else if (httpsOpen && (!httpOpen || httpRedirectsToHttps)) {
+    } else if (httpRedirectsToHttps || (httpsOpen && !httpOpen)) {
       adminStatus = GatewayAdminStatus.httpsEncrypted;
     } else if (httpOpen && httpsOpen) {
       adminStatus = GatewayAdminStatus.httpAndHttps;
@@ -142,6 +151,14 @@ class GatewaySecurityService {
     );
   }
 
+  static bool _isLocalIpv6(String addr) {
+    final lower = addr.toLowerCase();
+    return lower == '::1' ||
+        lower.startsWith('fe80:') ||
+        lower.startsWith('fc') ||
+        lower.startsWith('fd');
+  }
+
   static DnsSecurityStatus classifyDns({
     required List<String> dnsServers,
     required bool nxdomainHijacked,
@@ -149,21 +166,24 @@ class GatewaySecurityService {
     if (nxdomainHijacked) return DnsSecurityStatus.hijackDetected;
     if (dnsServers.isEmpty) return DnsSecurityStatus.localRouter;
 
-    final ipv4Dns = dnsServers
-        .where((s) => RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(s))
-        .toList();
-    if (ipv4Dns.isEmpty) return DnsSecurityStatus.localRouter;
+    final parsed = <InternetAddress>[];
+    for (final raw in dnsServers) {
+      final clean = raw.split('%').first.trim();
+      final addr = InternetAddress.tryParse(clean);
+      if (addr != null) parsed.add(addr);
+    }
+    if (parsed.isEmpty) return DnsSecurityStatus.localRouter;
 
-    final allTrusted = ipv4Dns.every((ip) => _trustedDnsIps.contains(ip));
-    if (allTrusted) return DnsSecurityStatus.trustedPublic;
+    bool isTrusted(InternetAddress a) =>
+        _trustedDnsIps.contains(a.address.toLowerCase());
+    bool isLocal(InternetAddress a) => a.type == InternetAddressType.IPv4
+        ? (a.address == '127.0.0.1' || NetworkInfoService.isPrivateLanIpv4(a.address))
+        : _isLocalIpv6(a.address);
 
-    final allLocalOrTrusted = ipv4Dns.every(
-      (ip) =>
-          NetworkInfoService.isPrivateLanIpv4(ip) ||
-          _trustedDnsIps.contains(ip),
-    );
-    if (allLocalOrTrusted) return DnsSecurityStatus.localRouter;
-
+    if (parsed.every(isTrusted)) return DnsSecurityStatus.trustedPublic;
+    if (parsed.every((a) => isLocal(a) || isTrusted(a))) {
+      return DnsSecurityStatus.localRouter;
+    }
     return DnsSecurityStatus.unknownExternal;
   }
 
@@ -224,16 +244,28 @@ class GatewaySecurityService {
   static Future<bool> _checkHttpRedirectsToHttps(String gatewayIp) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(milliseconds: 650);
+    const redirectCodes = {301, 302, 303, 307, 308};
     try {
-      final req = await client
-          .getUrl(Uri.parse('http://$gatewayIp/'))
-          .timeout(const Duration(milliseconds: 700));
-      req.followRedirects = false;
-      final resp = await req.close().timeout(const Duration(milliseconds: 700));
-      final loc = resp.headers.value(HttpHeaders.locationHeader) ?? '';
-      return resp.statusCode >= 300 &&
-          resp.statusCode < 400 &&
-          loc.toLowerCase().startsWith('https://');
+      var uri = Uri.parse('http://$gatewayIp/');
+      for (int hop = 0; hop < 2; hop++) {
+        final req = await client
+            .getUrl(uri)
+            .timeout(const Duration(milliseconds: 700));
+        req.followRedirects = false;
+        final resp =
+            await req.close().timeout(const Duration(milliseconds: 700));
+        if (!redirectCodes.contains(resp.statusCode)) return false;
+        final loc = resp.headers.value(HttpHeaders.locationHeader)?.trim() ?? '';
+        if (loc.isEmpty) return false;
+        final next = uri.resolve(loc);
+        if (next.scheme.toLowerCase() == 'https') {
+          return next.host == gatewayIp ||
+              NetworkInfoService.isPrivateLanIpv4(next.host);
+        }
+        if (next.host != gatewayIp) return false;
+        uri = next;
+      }
+      return false;
     } catch (_) {
       return false;
     } finally {
@@ -241,11 +273,12 @@ class GatewaySecurityService {
     }
   }
 
-  /// RFC 2606 `.invalid` TLD must never resolve; receiving an IP signals DNS hijacking.
+  /// RFC 2606 `.invalid` TLD must never resolve; random nonce avoids stale OS DNS caches.
   static Future<bool> _checkNxdomainHijack() async {
     try {
+      final nonce = Random().nextInt(1 << 30).toRadixString(36);
       final addrs = await InternetAddress.lookup(
-        'wifi-guardian-nxcheck-9488.invalid',
+        'wg-$nonce.invalid',
       ).timeout(const Duration(milliseconds: 1100));
       return addrs.isNotEmpty;
     } catch (_) {

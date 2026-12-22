@@ -96,7 +96,9 @@ class VendorLookupService {
   }) {
     final lowerHost = '${hostname.toLowerCase()} ${(vendor ?? '').toLowerCase()}';
 
-    if (ip == gatewayIp || ip.endsWith('.1') || ip.endsWith('.254')) {
+    final hasExplicitGateway = gatewayIp != null && gatewayIp.isNotEmpty;
+    if ((hasExplicitGateway && ip == gatewayIp) ||
+        (!hasExplicitGateway && (ip.endsWith('.1') || ip.endsWith('.254')))) {
       return DeviceCategory.gateway;
     }
 
@@ -111,13 +113,24 @@ class VendorLookupService {
       return DeviceCategory.smartCamera;
     }
 
-    if (openPorts.contains(515) ||
-        openPorts.contains(631) ||
-        openPorts.contains(9100) ||
+    // Check explicit workstation ports/names before broad printer brand keywords (e.g. HP-Laptop)
+    final looksLikePc = openPorts.contains(445) ||
+        openPorts.contains(139) ||
+        openPorts.contains(3389) ||
         _matchesKeyword(lowerHost, [
-          'printer', 'laserjet', 'officejet', 'deskjet',
-          'epson', 'hp', 'canon', 'brother', 'xerox',
-        ])) {
+          'macbook', 'imac', 'mac-mini', 'pc', 'desktop', 'laptop',
+          'workstation', 'thinkpad', 'elitebook', 'pavilion', 'probook',
+          'spectre', 'omen', 'envy', 'dell', 'lenovo', 'surface', 'windows', 'wsd',
+        ]);
+
+    if (!looksLikePc &&
+        (openPorts.contains(515) ||
+            openPorts.contains(631) ||
+            openPorts.contains(9100) ||
+            _matchesKeyword(lowerHost, [
+              'printer', 'laserjet', 'officejet', 'deskjet',
+              'epson', 'hp', 'canon', 'brother', 'xerox',
+            ]))) {
       return DeviceCategory.printer;
     }
 
@@ -276,7 +289,10 @@ class VendorLookupService {
     if (_matchesKeyword(lower, ['sony', 'bravia', 'playstation', 'ps5', 'ps4'])) {
       return 'Sony Corporation';
     }
-    if (openPorts.contains(8000) || _matchesKeyword(lower, ['hikvision', 'ezviz'])) {
+    if ((openPorts.contains(8000) &&
+            (openPorts.contains(554) ||
+                _matchesKeyword(lower, ['cam', 'ipcam', 'dvr', 'nvr']))) ||
+        _matchesKeyword(lower, ['hikvision', 'ezviz'])) {
       return 'Hikvision Digital';
     }
     if (openPorts.contains(37777) || _matchesKeyword(lower, ['dahua', 'imou'])) {

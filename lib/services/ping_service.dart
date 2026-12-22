@@ -107,6 +107,7 @@ class PingDiagnosticService {
   /// Measures socket round-trip time to target host and preferred port
   static Future<PingSample> singleProbe({
     required String host,
+    InternetAddress? resolvedAddress,
     int port = 80,
     required int sequence,
     int timeoutMs = 1000,
@@ -114,7 +115,7 @@ class PingDiagnosticService {
     final sw = Stopwatch()..start();
     try {
       final socket = await Socket.connect(
-        host,
+        resolvedAddress ?? host,
         port,
         timeout: Duration(milliseconds: timeoutMs),
       );

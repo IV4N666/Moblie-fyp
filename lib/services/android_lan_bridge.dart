@@ -19,11 +19,11 @@ class AndroidLanBridge {
     }
   }
 
-  static Future<void> endLanScan() async {
+  static Future<void> endLanScan({int? sessionId}) async {
     if (!Platform.isAndroid) return;
     try {
       await _channel
-          .invokeMethod('endLanScan')
+          .invokeMethod('endLanScan', sessionId != null ? {'sessionId': sessionId} : null)
           .timeout(const Duration(milliseconds: 500));
     } catch (_) {}
   }
@@ -68,10 +68,12 @@ class AndroidLanBridge {
   }) async {
     if (!Platform.isAndroid || ips.isEmpty) return const {};
     try {
+      final waves = (ips.length / 72).ceil().clamp(1, 32);
+      final waitMs = waves * timeoutMs + ips.length * 5 + 3500;
       final res = await _channel.invokeMethod<Map<Object?, Object?>>(
         'fastIcmpAndUdpSweep',
         {'ips': ips, 'timeoutMs': timeoutMs},
-      ).timeout(Duration(milliseconds: ips.length * 8 + timeoutMs + 2500));
+      ).timeout(Duration(milliseconds: waitMs));
       if (res == null) return const {};
       return res.map(
         (k, v) => MapEntry(k.toString(), (v is num) ? v.toInt() : 5),
@@ -92,10 +94,12 @@ class AndroidLanBridge {
       return (direct: const <String, int>{}, stealth: const <String, int>{});
     }
     try {
+      final waves = (ips.length / 72).ceil().clamp(1, 32);
+      final waitMs = waves * timeoutMs + ips.length * 14 + 5500;
       final res = await _channel.invokeMethod<Map<Object?, Object?>>(
         'arpStealthSweep',
         {'ips': ips, 'timeoutMs': timeoutMs},
-      ).timeout(Duration(milliseconds: ips.length * 16 + timeoutMs + 3000));
+      ).timeout(Duration(milliseconds: waitMs));
       if (res == null) {
         return (direct: const <String, int>{}, stealth: const <String, int>{});
       }
@@ -122,6 +126,7 @@ class AndroidLanBridge {
     bool enabled, {
     int intervalHours = 6,
     List<String> knownIps = const [],
+    String homeSubnet = '',
     bool isZh = false,
   }) async {
     if (!Platform.isAndroid) return enabled;
@@ -130,6 +135,7 @@ class AndroidLanBridge {
         'enabled': enabled,
         'intervalHours': intervalHours,
         'knownIps': knownIps,
+        'homeSubnet': homeSubnet,
         'isZh': isZh,
       }).timeout(const Duration(milliseconds: 600));
       return res ?? false;
@@ -141,12 +147,14 @@ class AndroidLanBridge {
   /// Syncs the latest known/trusted household IP baseline for the native background watchdog.
   static Future<void> syncWatchdogBaseline(
     List<String> knownIps, {
+    String homeSubnet = '',
     bool isZh = false,
   }) async {
     if (!Platform.isAndroid) return;
     try {
       await _channel.invokeMethod('syncWatchdogBaseline', {
         'knownIps': knownIps,
+        'homeSubnet': homeSubnet,
         'isZh': isZh,
       }).timeout(const Duration(milliseconds: 500));
     } catch (_) {}

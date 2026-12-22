@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'network_info_service.dart';
 
 class HostIdentityHint {
   String? explicitName; // Human-set names: UPnP <friendlyName>, Cast eureka, mDNS TXT fn=, Web <title>
@@ -294,33 +295,40 @@ class LanIdentityService {
   /// Decodes an RFC 1035 DNS compressed domain name starting at [offset].
   /// Returns `(decodedName, nextOffsetAfterField)` or `null` if malformed.
   static (String, int)? decodeDnsName(Uint8List packet, int offset) {
+    if (offset < 0 || offset >= packet.length) return null;
     final labels = <String>[];
     int pos = offset;
     int? nextOffset;
     int jumps = 0;
+    bool terminated = false;
 
     while (pos < packet.length && jumps < 16) {
       final len = packet[pos];
       if (len == 0) {
         pos += 1;
         nextOffset ??= pos;
+        terminated = true;
         break;
       }
       // Compression pointer (top 2 bits 11 -> 0xC0)
       if ((len & 0xC0) == 0xC0) {
         if (pos + 1 >= packet.length) return null;
+        final target = ((len & 0x3F) << 8) | packet[pos + 1];
+        if (target >= packet.length) return null;
         nextOffset ??= pos + 2;
-        pos = ((len & 0x3F) << 8) | packet[pos + 1];
+        pos = target;
         jumps++;
         continue;
       }
+      // Reject reserved label length prefixes (01 / 10)
+      if ((len & 0xC0) != 0) return null;
       if (pos + 1 + len > packet.length) return null;
       labels.add(
           utf8.decode(packet.sublist(pos + 1, pos + 1 + len), allowMalformed: true));
       pos += 1 + len;
     }
 
-    if (nextOffset == null) return null;
+    if (!terminated || nextOffset == null) return null;
     return (labels.join('.'), nextOffset);
   }
 
@@ -344,17 +352,24 @@ class LanIdentityService {
     try {
       sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
       final completer = Completer<String?>();
-      sock.listen((event) {
-        if (event == RawSocketEvent.read && !completer.isCompleted) {
-          final dg = sock?.receive();
-          if (dg != null) {
-            final parsed = parseDnsPtrResponse(dg.data);
-            if (parsed != null && !completer.isCompleted) {
-              completer.complete(cleanHostname(parsed));
+      sock.listen(
+        (event) {
+          try {
+            if (event == RawSocketEvent.read && !completer.isCompleted) {
+              final dg = sock?.receive();
+              if (dg != null) {
+                final parsed = parseDnsPtrResponse(dg.data);
+                if (parsed != null && !completer.isCompleted) {
+                  completer.complete(cleanHostname(parsed));
+                }
+              }
             }
-          }
-        }
-      });
+          } catch (_) {}
+        },
+        onError: (_) {
+          if (!completer.isCompleted) completer.complete(null);
+        },
+      );
       sock.send(query, InternetAddress(serverIp), port);
       return await completer.future
           .timeout(Duration(milliseconds: timeoutMs), onTimeout: () => null);
@@ -567,25 +582,30 @@ class LanIdentityService {
 
     try {
       sock = await bindLanUdpSocket(localIp, multicastHops: 4);
-      sock.listen((event) {
-        if (event != RawSocketEvent.read) return;
-        final dg = sock?.receive();
-        if (dg == null) return;
-        final ip = dg.address.address;
-        if (!acceptIp(ip)) return;
+      sock.listen(
+        (event) {
+          try {
+            if (event != RawSocketEvent.read) return;
+            final dg = sock?.receive();
+            if (dg == null) return;
+            final ip = dg.address.address;
+            if (!acceptIp(ip)) return;
 
-        final hint = ensure(ip);
-        final text = utf8.decode(dg.data, allowMalformed: true);
-        for (final line in text.split(RegExp(r'\r?\n'))) {
-          final lower = line.toLowerCase();
-          if (lower.startsWith('location:') && !xmlLocations.containsKey(ip)) {
-            xmlLocations[ip] = line.substring(9).trim();
-          } else if (lower.startsWith('server:')) {
-            final srv = line.substring(7).trim();
-            if (srv.isNotEmpty) hint.model ??= srv.split(',').last.trim();
-          }
-        }
-      });
+            final hint = ensure(ip);
+            final text = utf8.decode(dg.data, allowMalformed: true);
+            for (final line in text.split(RegExp(r'\r?\n'))) {
+              final lower = line.toLowerCase();
+              if (lower.startsWith('location:') && !xmlLocations.containsKey(ip)) {
+                xmlLocations[ip] = line.substring(9).trim();
+              } else if (lower.startsWith('server:')) {
+                final srv = line.substring(7).trim();
+                if (srv.isNotEmpty) hint.model ??= srv.split(',').last.trim();
+              }
+            }
+          } catch (_) {}
+        },
+        onError: (_) {},
+      );
 
       const mSearch = 'M-SEARCH * HTTP/1.1\r\n'
           'HOST: 239.255.255.250:1900\r\n'
@@ -605,7 +625,7 @@ class LanIdentityService {
 
     // Fetch UPnP XML descriptions in parallel for exact <friendlyName> & <manufacturer>
     await Future.wait(xmlLocations.entries.take(16).map((e) async {
-      final xmlInfo = await _fetchUpnpXml(e.value);
+      final xmlInfo = await _fetchUpnpXml(e.value, expectedHost: e.key);
       if (xmlInfo != null) {
         ensure(e.key).mergeFrom(xmlInfo);
       }
@@ -631,13 +651,28 @@ class LanIdentityService {
       ..model = modelName;
   }
 
-  static Future<HostIdentityHint?> _fetchUpnpXml(String url) async {
+  static Future<HostIdentityHint?> _fetchUpnpXml(
+    String url, {
+    String? expectedHost,
+  }) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return null;
+    }
+    if (expectedHost != null &&
+        uri.host != expectedHost &&
+        !NetworkInfoService.isPrivateLanIpv4(uri.host)) {
+      return null;
+    }
     final client = HttpClient()
       ..connectionTimeout = const Duration(milliseconds: 450);
     try {
       final req = await client
-          .getUrl(Uri.parse(url))
+          .getUrl(uri)
           .timeout(const Duration(milliseconds: 450));
+      req.followRedirects = false;
       final resp =
           await req.close().timeout(const Duration(milliseconds: 500));
       final bytes = <int>[];
@@ -699,7 +734,7 @@ class LanIdentityService {
     if (workstationName == null && mac == null) return null;
     return HostIdentityHint()
       ..hostname = cleanHostname(workstationName)
-      ..macAddress = mac;
+      ..macAddress = cleanMacAddress(mac);
   }
 
   static Future<HostIdentityHint?> queryNetBios(
@@ -710,14 +745,21 @@ class LanIdentityService {
     try {
       sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
       final completer = Completer<HostIdentityHint?>();
-      sock.listen((event) {
-        if (event == RawSocketEvent.read && !completer.isCompleted) {
-          final dg = sock?.receive();
-          if (dg != null) {
-            completer.complete(parseNetBiosResponse(dg.data));
-          }
-        }
-      });
+      sock.listen(
+        (event) {
+          try {
+            if (event == RawSocketEvent.read && !completer.isCompleted) {
+              final dg = sock?.receive();
+              if (dg != null) {
+                completer.complete(parseNetBiosResponse(dg.data));
+              }
+            }
+          } catch (_) {}
+        },
+        onError: (_) {
+          if (!completer.isCompleted) completer.complete(null);
+        },
+      );
       sock.send(netBiosQueryPacket, InternetAddress(ip), 137);
       return await completer.future
           .timeout(Duration(milliseconds: timeoutMs), onTimeout: () => null);
@@ -817,6 +859,7 @@ class LanIdentityService {
       HttpClient client, Uri uri) async {
     final req =
         await client.getUrl(uri).timeout(const Duration(milliseconds: 320));
+    req.followRedirects = false;
     final resp = await req.close().timeout(const Duration(milliseconds: 350));
     final bytes = <int>[];
     await for (final chunk in resp.timeout(const Duration(milliseconds: 350))) {
@@ -914,9 +957,13 @@ class LanIdentityService {
     try {
       final args = Platform.isWindows
           ? ['-n', '1', '-w', '350', ip]
-          : ['-c', '1', '-W', '1', ip];
+          : (Platform.isMacOS ? ['-c', '1', '-W', '1000', ip] : ['-c', '1', '-W', '1', ip]);
       proc = await Process.start('ping', args);
-      final outFuture = proc.stdout.transform(utf8.decoder).join();
+      proc.stderr.drain<void>().catchError((_) {});
+      final outFuture = proc.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .catchError((_) => '');
       await proc.exitCode.timeout(const Duration(milliseconds: 1100));
       final out =
           await outFuture.timeout(const Duration(milliseconds: 200), onTimeout: () => '');
@@ -1025,10 +1072,10 @@ class LanIdentityService {
     0x00, 0x00, 0x00, 0x00, 0x46, 0x3c, 0xb5, 0xd3,
   ]);
 
-  /// CoAP All-Nodes `GET /.well-known/core` UDP 224.0.1.187:5683
+  /// CoAP All-Nodes NON `GET /.well-known/core` (RFC 7252 §8.1) UDP 224.0.1.187:5683
   static final Uint8List coapWellKnownPacket = Uint8List.fromList([
-    0x40, 0x01, 0xbb, 0x77, 0xbb, 0x77, 0x65, 0x6c, 0x6c, 0x2d,
-    0x6b, 0x6e, 0x6f, 0x77, 0x6e, 0x04, 0x63, 0x6f, 0x72, 0x65,
+    0x50, 0x01, 0xbb, 0x77, 0xbb, 0x2e, 0x77, 0x65, 0x6c, 0x6c,
+    0x2d, 0x6b, 0x6e, 0x6f, 0x77, 0x6e, 0x04, 0x63, 0x6f, 0x72, 0x65,
   ]);
 
   static const String wsDiscoveryProbeXml =
@@ -1096,9 +1143,15 @@ class LanIdentityService {
       final nameMatch =
           RegExp(r'onvif://www\.onvif\.org/name/([^<\s]+)', caseSensitive: false)
               .firstMatch(xml);
-      final name = nameMatch != null
-          ? cleanHostname(Uri.decodeComponent(nameMatch.group(1)!))
-          : null;
+      String? name;
+      if (nameMatch != null) {
+        final rawName = nameMatch.group(1)!;
+        try {
+          name = cleanHostname(Uri.decodeComponent(rawName));
+        } catch (_) {
+          name = cleanHostname(rawName);
+        }
+      }
       return HostIdentityHint()
         ..explicitName = name
         ..model = name ?? 'ONVIF IP Camera';
@@ -1136,52 +1189,57 @@ class LanIdentityService {
 
     try {
       sock = await bindLanUdpSocket(localIp, reuseAddress: true);
-      sock.listen((event) {
-        if (event != RawSocketEvent.read) return;
-        final dg = sock?.receive();
-        if (dg == null) return;
-        final ip = dg.address.address;
-        if (!acceptIp(ip)) return;
-        final hint = ensure(ip);
-        final p = dg.port;
+      sock.listen(
+        (event) {
+          try {
+            if (event != RawSocketEvent.read) return;
+            final dg = sock?.receive();
+            if (dg == null) return;
+            final ip = dg.address.address;
+            if (!acceptIp(ip)) return;
+            final hint = ensure(ip);
+            final p = dg.port;
 
-        if (p == 54321) {
-          final mi = parseMiioResponse(dg.data);
-          if (mi != null) hint.mergeFrom(mi);
-        } else if (p == 9999) {
-          final kasa = parseTpLinkKasaResponse(dg.data);
-          if (kasa != null) hint.mergeFrom(kasa);
-        } else if (p == 20002) {
-          hint.vendor ??= 'TP-Link Technologies';
-          final txt = utf8.decode(dg.data, allowMalformed: true);
-          final mod = RegExp(r'"device_model"\s*:\s*"([^"]+)"')
-              .firstMatch(txt)
-              ?.group(1);
-          hint.model ??= mod != null ? 'TP-Link Tapo $mod' : 'TP-Link Tapo Device';
-        } else if (p == 3702) {
-          final wsd = parseWsDiscoveryResponse(
-              utf8.decode(dg.data, allowMalformed: true));
-          if (wsd != null) hint.mergeFrom(wsd);
-        } else if (p == 38899) {
-          hint.vendor ??= 'WiZ Smart Lighting';
-          final txt = utf8.decode(dg.data, allowMalformed: true);
-          final mac = RegExp(r'"mac"\s*:\s*"([0-9a-fA-F]{12})"')
-              .firstMatch(txt)
-              ?.group(1);
-          if (mac != null) {
-            final colons = [
-              for (int i = 0; i < 12; i += 2) mac.substring(i, i + 2)
-            ].join(':');
-            hint.macAddress ??= cleanMacAddress(colons);
-          }
-          hint.model ??= 'WiZ Smart Bulb';
-        } else if (p == 137) {
-          final nb = parseNetBiosResponse(dg.data);
-          if (nb != null) hint.mergeFrom(nb);
-        } else if (p == 5683) {
-          hint.model ??= 'CoAP / Shelly IoT Device';
-        }
-      });
+            if (p == 54321) {
+              final mi = parseMiioResponse(dg.data);
+              if (mi != null) hint.mergeFrom(mi);
+            } else if (p == 9999) {
+              final kasa = parseTpLinkKasaResponse(dg.data);
+              if (kasa != null) hint.mergeFrom(kasa);
+            } else if (p == 20002) {
+              hint.vendor ??= 'TP-Link Technologies';
+              final txt = utf8.decode(dg.data, allowMalformed: true);
+              final mod = RegExp(r'"device_model"\s*:\s*"([^"]+)"')
+                  .firstMatch(txt)
+                  ?.group(1);
+              hint.model ??= mod != null ? 'TP-Link Tapo $mod' : 'TP-Link Tapo Device';
+            } else if (p == 3702) {
+              final wsd = parseWsDiscoveryResponse(
+                  utf8.decode(dg.data, allowMalformed: true));
+              if (wsd != null) hint.mergeFrom(wsd);
+            } else if (p == 38899) {
+              hint.vendor ??= 'WiZ Smart Lighting';
+              final txt = utf8.decode(dg.data, allowMalformed: true);
+              final mac = RegExp(r'"mac"\s*:\s*"([0-9a-fA-F]{12})"')
+                  .firstMatch(txt)
+                  ?.group(1);
+              if (mac != null) {
+                final colons = [
+                  for (int i = 0; i < 12; i += 2) mac.substring(i, i + 2)
+                ].join(':');
+                hint.macAddress ??= cleanMacAddress(colons);
+              }
+              hint.model ??= 'WiZ Smart Bulb';
+            } else if (p == 137) {
+              final nb = parseNetBiosResponse(dg.data);
+              if (nb != null) hint.mergeFrom(nb);
+            } else if (p == 5683) {
+              hint.model ??= 'CoAP / Shelly IoT Device';
+            }
+          } catch (_) {}
+        },
+        onError: (_) {},
+      );
 
       // Passive Tuya heartbeat listeners (:6666 & :6667)
       try {
@@ -1189,18 +1247,28 @@ class LanIdentityService {
             InternetAddress.anyIPv4, 6666,
             reuseAddress: true);
         tuya6666.broadcastEnabled = true;
-        tuya6666.listen((e) {
-          if (e == RawSocketEvent.read) onTuyaPacket(tuya6666?.receive());
-        });
+        tuya6666.listen(
+          (e) {
+            try {
+              if (e == RawSocketEvent.read) onTuyaPacket(tuya6666?.receive());
+            } catch (_) {}
+          },
+          onError: (_) {},
+        );
       } catch (_) {}
       try {
         tuya6667 = await RawDatagramSocket.bind(
             InternetAddress.anyIPv4, 6667,
             reuseAddress: true);
         tuya6667.broadcastEnabled = true;
-        tuya6667.listen((e) {
-          if (e == RawSocketEvent.read) onTuyaPacket(tuya6667?.receive());
-        });
+        tuya6667.listen(
+          (e) {
+            try {
+              if (e == RawSocketEvent.read) onTuyaPacket(tuya6667?.receive());
+            } catch (_) {}
+          },
+          onError: (_) {},
+        );
       } catch (_) {}
 
       final subnetBcast = InternetAddress(broadcastIp);

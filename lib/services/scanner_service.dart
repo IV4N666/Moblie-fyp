@@ -226,7 +226,8 @@ class ScannerService {
     final int totalSteps = targetIps.length + 50;
 
     // Acquire Android WifiManager.MulticastLock, bind TRANSPORT_WIFI, and start privileged NsdManager
-    await AndroidLanBridge.beginLanScan();
+    final nativeBegin = await AndroidLanBridge.beginLanScan();
+    final nativeSessionId = (nativeBegin?['sessionId'] as num?)?.toInt();
     try {
       onProgress?.call(ScannerProgress(
         completedHosts: 4,
@@ -442,12 +443,11 @@ class ScannerService {
       );
       mergeNsdMap(await AndroidLanBridge.getNsdHosts());
 
-      // Phase 1C: Deep Stealth & DTIM-Sleep Verification on Remaining Quiet Local /24 IPs
+      // Phase 1C: Deep Stealth & DTIM-Sleep Verification on Remaining Quiet In-Subnet IPs
       if (!_isScanCancelled) {
-        final quietLocalIps = <String>[
-          for (int i = 1; i <= 254; i++)
-            if (!liveMap.containsKey('$subnetPrefix.$i')) '$subnetPrefix.$i',
-        ];
+        final quietLocalIps = targetIps
+            .where((ip) => !liveMap.containsKey(ip) && ctx.containsIp(ip))
+            .toList();
         if (Platform.isAndroid && quietLocalIps.isNotEmpty) {
           onProgress?.call(ScannerProgress(
             completedHosts: targetIps.length + 22,
@@ -460,6 +460,7 @@ class ScannerService {
             timeoutMs: 3650,
           );
           oracle.direct.forEach((ip, rtt) {
+            if (!ctx.containsIp(ip)) return;
             liveMap.putIfAbsent(
               ip,
               () => _LivenessResult(
@@ -470,9 +471,13 @@ class ScannerService {
               ),
             );
           });
-          // Proxy-ARP / AP-Isolation Guard: only accept stealth L2-ARP timeouts when count <= 35
-          if (oracle.stealth.length <= 35) {
+          // Proxy-ARP / AP-Isolation Guard: reject both large absolute floods (>35) and whole-subnet ratio floods
+          final looksLikeProxyArp = oracle.stealth.length > 35 ||
+              (quietLocalIps.length >= 6 &&
+                  oracle.stealth.length >= quietLocalIps.length - 1);
+          if (!looksLikeProxyArp) {
             oracle.stealth.forEach((ip, rtt) {
+              if (!ctx.containsIp(ip)) return;
               liveMap.putIfAbsent(
                 ip,
                 () => _LivenessResult(
@@ -568,7 +573,7 @@ class ScannerService {
 
       return discovered;
     } finally {
-      await AndroidLanBridge.endLanScan();
+      await AndroidLanBridge.endLanScan(sessionId: nativeSessionId);
     }
   }
 
@@ -674,10 +679,11 @@ class ScannerService {
   }
 
   static Future<String?> tryGrabBanner(Socket socket, String ip, int port) async {
+    StreamSubscription<List<int>>? sub;
     try {
+      socket.done.catchError((_) {});
       final completer = Completer<String?>();
       final buffer = <int>[];
-      late StreamSubscription<List<int>> sub;
 
       sub = socket.listen(
         (chunk) {
@@ -706,14 +712,16 @@ class ScannerService {
             utf8.encode('OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n'));
       }
 
-      final result = await completer.future
+      return await completer.future
           .timeout(const Duration(milliseconds: 180), onTimeout: () {
         return buffer.isNotEmpty ? _extractCleanBanner(port, buffer) : null;
       });
-      await sub.cancel();
-      return result;
     } catch (_) {
       return null;
+    } finally {
+      try {
+        await sub?.cancel();
+      } catch (_) {}
     }
   }
 
@@ -759,9 +767,12 @@ class ScannerService {
           : w + portWaveSize;
       final wave = probePorts.sublist(w, waveEnd);
 
+      // Benign encrypted or non-vulnerable consumer media/printing ports
+      const safePorts = {22, 443, 631, 1400, 7000, 8008, 8443, 8883, 62078};
       await Future.wait(wave.map((port) async {
+        Socket? socket;
         try {
-          final socket = await Socket.connect(
+          socket = await Socket.connect(
             ip,
             port,
             timeout: Duration(milliseconds: perPortTimeoutMs),
@@ -772,7 +783,7 @@ class ScannerService {
             banner = await tryGrabBanner(socket, ip, port);
           }
 
-          final isSecure = const {22, 443, 8443, 8883, 62078}.contains(port);
+          final isSecure = safePorts.contains(port);
           final vuln = VulnerabilityDatabase.getVulnerabilityForPort(port);
           if (vuln != null && vuln.penaltyPoints > 0) {
             detectedVulns.add(vuln);
@@ -785,16 +796,18 @@ class ScannerService {
             description: _portDescriptions[port] ?? 'Network service.',
             banner: banner,
           ));
-
-          socket.destroy();
-        } catch (_) {}
+        } catch (_) {
+        } finally {
+          socket?.destroy();
+        }
       }));
     }
 
     // If a wake port opened in Stage 1 but dropped during Stage 2 burst, keep it recorded
+    const safeWakePorts = {22, 443, 631, 1400, 7000, 8008, 8443, 8883, 62078};
     for (final wp in live.openWakePorts) {
       if (!openPorts.any((p) => p.port == wp)) {
-        final isSecure = const {22, 443, 8443, 8883, 62078}.contains(wp);
+        final isSecure = safeWakePorts.contains(wp);
         final vuln = VulnerabilityDatabase.getVulnerabilityForPort(wp);
         if (vuln != null &&
             vuln.penaltyPoints > 0 &&

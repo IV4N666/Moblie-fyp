@@ -44,7 +44,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
   late TextEditingController _portsController;
 
   bool _isScanning = false;
-  bool _cancelRequested = false;
+  int _runId = 0;
   int _scannedCount = 0;
   int _totalPorts = 0;
   double _timeoutMs = 220.0;
@@ -66,6 +66,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
 
   @override
   void dispose() {
+    _runId++;
     _ipController.dispose();
     _portsController.dispose();
     super.dispose();
@@ -80,8 +81,10 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
   List<int> _parsePorts(String text) {
     final Set<int> ports = {};
     final chunks = text.split(',');
+    const int maxTotalPorts = 500;
 
     for (var chunk in chunks) {
+      if (ports.length >= maxTotalPorts) break;
       chunk = chunk.trim();
       if (chunk.isEmpty) continue;
 
@@ -95,8 +98,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
               start <= end &&
               start >= 1 &&
               end <= 65535) {
-            final limitEnd = (end - start > 500) ? start + 500 : end;
-            for (int p = start; p <= limitEnd; p++) {
+            for (int p = start; p <= end && ports.length < maxTotalPorts; p++) {
               ports.add(p);
             }
           }
@@ -135,6 +137,20 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
       );
       return;
     }
+    final resolvedAddr =
+        await NetworkInfoService.resolveAllowedLocalTarget(targetIp);
+    if (!mounted) return;
+    if (resolvedAddr == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh
+              ? '无法解析为合法的私有局域网 IP，已拒绝外部目标连接。'
+              : 'Target did not resolve to a private LAN IPv4 address and was blocked.'),
+          backgroundColor: Colors.red.shade800,
+        ),
+      );
+      return;
+    }
     _ipController.text = targetIp;
 
     final ports = _parsePorts(_portsController.text);
@@ -149,9 +165,9 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
       return;
     }
 
+    final runId = ++_runId;
     setState(() {
       _isScanning = true;
-      _cancelRequested = false;
       _results.clear();
       _scannedCount = 0;
       _totalPorts = ports.length;
@@ -159,7 +175,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
 
     const int batchSize = 15;
     for (int i = 0; i < ports.length; i += batchSize) {
-      if (_cancelRequested) break;
+      if (!mounted || runId != _runId) break;
 
       final batch = ports.sublist(
           i, (i + batchSize > ports.length) ? ports.length : i + batchSize);
@@ -167,18 +183,21 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
         final sw = Stopwatch()..start();
         bool isOpen = false;
         String? banner;
+        Socket? socket;
         try {
-          final socket = await Socket.connect(
-            targetIp,
+          socket = await Socket.connect(
+            resolvedAddr,
             port,
             timeout: Duration(milliseconds: _timeoutMs.toInt()),
           );
           sw.stop();
           isOpen = true;
-          banner = await ScannerService.tryGrabBanner(socket, targetIp, port);
-          socket.destroy();
+          banner = await ScannerService.tryGrabBanner(
+              socket, resolvedAddr.address, port);
         } catch (_) {
           sw.stop();
+        } finally {
+          socket?.destroy();
         }
 
         return CustomPortResult(
@@ -192,15 +211,14 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
         );
       }));
 
-      if (mounted) {
-        setState(() {
-          _results.addAll(batchResults);
-          _scannedCount = _results.length;
-        });
-      }
+      if (!mounted || runId != _runId) break;
+      setState(() {
+        _results.addAll(batchResults);
+        _scannedCount = _results.length;
+      });
     }
 
-    if (mounted) {
+    if (mounted && runId == _runId) {
       setState(() {
         _isScanning = false;
       });
@@ -217,8 +235,8 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
   }
 
   void _stopScan() {
+    _runId++;
     setState(() {
-      _cancelRequested = true;
       _isScanning = false;
     });
   }
@@ -427,82 +445,69 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
+                          Icon(
+                            isRisky
+                                ? Icons.warning_amber_rounded
+                                : Icons.lock_outline_rounded,
+                            color: isRisky
+                                ? const Color(0xFFD97706)
+                                : Colors.green.shade700,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
                           Expanded(
-                            child: Row(
-                              children: [
-                                Icon(
-                                  isRisky
-                                      ? Icons.warning_amber_rounded
-                                      : Icons.lock_outline_rounded,
-                                  color: isRisky
-                                      ? const Color(0xFFD97706)
-                                      : Colors.green.shade700,
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'Port ${r.port}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14,
-                                    color: textDark,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    '(${r.service})',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: Colors.grey.shade800,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                            child: Text(
+                              'Port ${r.port} (${r.service})',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                                color: textDark,
+                              ),
                             ),
                           ),
-                          Row(
-                            children: [
-                              if (isRisky)
-                                Container(
-                                  margin: const EdgeInsets.only(right: 6),
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFC53030),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    '${vuln.riskLevel.displayName} • CVSS ${vuln.cvssScore}',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: isRisky
-                                      ? const Color(0xFFD97706)
-                                      : Colors.green.shade700,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  'OPEN • ${r.latencyMs}ms',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.bold,
-                                  ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          if (isRisky)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFC53030),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                '${vuln.riskLevel.displayName} • CVSS ${vuln.cvssScore}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.bold,
                                 ),
                               ),
-                            ],
+                            ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: isRisky
+                                  ? const Color(0xFFD97706)
+                                  : Colors.green.shade700,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              'OPEN • ${r.latencyMs}ms',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ),
                         ],
                       ),

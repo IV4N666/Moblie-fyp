@@ -483,6 +483,182 @@ void main() {
     expect(settings.watchdogEnabled, isFalse);
   });
 
+  test('cross-audit regression suite: security guards, anti-piggybacking, AI, parsers & camera dedup', () {
+    // 1. Private-LAN target guard blocks octal, decimal/hex integer IPs, public IPv6 & userinfo bypasses
+    expect(NetworkInfoService.isAllowedLocalTarget('134744072'), isFalse);
+    expect(NetworkInfoService.isAllowedLocalTarget('0x08080808'), isFalse);
+    expect(NetworkInfoService.isAllowedLocalTarget('0'), isFalse);
+    expect(NetworkInfoService.isAllowedLocalTarget('010.010.010.010'), isFalse);
+    expect(NetworkInfoService.isAllowedLocalTarget('192.168.001.1'), isFalse);
+    expect(NetworkInfoService.isAllowedLocalTarget('2001:4860:4860::8888'), isFalse);
+    expect(NetworkInfoService.isAllowedLocalTarget('http://192.168.0.1@evil.com'), isFalse);
+    expect(NetworkInfoService.isAllowedLocalTarget('127.0.0.1'), isTrue);
+
+    // 2. Report export neutralizes CSV formula/DDE injection & Markdown/HTML script injection
+    expect(
+      ReportExportService.escapeCsvField('=HYPERLINK("http://evil.com","Click")'),
+      startsWith('"\'='),
+    );
+    expect(ReportExportService.escapeCsvField('+cmd|/C calc!A0'), startsWith("'+"));
+    expect(ReportExportService.escapeCsvField('@SUM(1+1)'), startsWith("'@"));
+    final safeMd = ReportExportService.escapeMdCell('<script>alert(`x`)</script> | host');
+    expect(safeMd, isNot(contains('<script>')));
+    expect(safeMd, isNot(contains('`')));
+    expect(safeMd, contains(r'\|'));
+
+    // 3. Anti-piggybacking Scan 3 persistence + MAC change detection on trusted IP
+    final hist = HistoryService()..resetBaselineForTesting();
+    const routerV1 = DiscoveredDevice(
+      ip: '192.168.0.1',
+      macAddress: 'AA:BB:CC:DD:EE:01',
+      hostname: 'Home Router',
+      openPorts: [],
+      vulnerabilities: [],
+    );
+    const stranger = DiscoveredDevice(
+      ip: '192.168.0.208',
+      macAddress: '11:22:33:44:55:66',
+      hostname: 'Unknown Guest',
+      openPorts: [],
+      vulnerabilities: [],
+    );
+    expect(hist.evaluateAndUpdateBaseline(const [routerV1]).isFirstBaseline, isTrue);
+    final scan2 = hist.evaluateAndUpdateBaseline(const [routerV1, stranger]);
+    expect(scan2.newUntrustedIps, contains('192.168.0.208'));
+    // Scan 3 without user approval MUST still flag the stranger (no silent auto-promotion)
+    final scan3 = hist.evaluateAndUpdateBaseline(const [routerV1, stranger]);
+    expect(scan3.newUntrustedIps, contains('192.168.0.208'));
+    // Explicit trust promotes devices cleanly
+    hist.trustAllDevices(const [routerV1, stranger]);
+    final scan4 = hist.evaluateAndUpdateBaseline(const [routerV1, stranger]);
+    expect(scan4.newUntrustedIps, isEmpty);
+    // MAC change on an already-trusted IP must still raise an alert
+    final spoofedRouter = routerV1.copyWith(macAddress: 'DE:AD:BE:EF:00:01');
+    final scan5 = hist.evaluateAndUpdateBaseline([spoofedRouter, stranger]);
+    expect(scan5.newUntrustedIps, contains('192.168.0.1'));
+    hist.setDeviceTrusted('192.168.0.1', false);
+    hist.setDeviceTrusted('192.168.0.208', false);
+    hist.resetBaselineForTesting();
+
+    // 4. Vendor & category inference: HP laptop, /22 mesh .254 client, dev PC on port 8000
+    expect(
+      VendorLookupService.inferCategory(
+        ip: '192.168.0.44',
+        gatewayIp: '192.168.0.1',
+        openPorts: const [3389, 445],
+        hostname: 'HP-Laptop-Ivan',
+      ),
+      DeviceCategory.computer,
+    );
+    expect(
+      VendorLookupService.inferCategory(
+        ip: '192.168.70.254',
+        gatewayIp: '192.168.68.1',
+        openPorts: const [],
+        hostname: 'Guest-Client',
+      ),
+      isNot(DeviceCategory.gateway),
+    );
+    expect(
+      VendorLookupService.inferVendor(
+        'dev-workstation',
+        '192.168.0.77',
+        '192.168.0.1',
+        openPorts: const [8000, 3389],
+      ),
+      isNot('Hikvision Digital'),
+    );
+
+    // 5. Gateway HTTPS redirect on non-443 port & IPv6 DNS classification
+    final gwRedirect = GatewaySecurityService.evaluate(
+      gatewayIp: '192.168.0.1',
+      httpOpen: true,
+      httpsOpen: false,
+      httpRedirectsToHttps: true,
+      dnsServers: const ['2606:4700:4700::1111'],
+      nxdomainHijacked: false,
+    );
+    expect(gwRedirect.adminStatus, GatewayAdminStatus.httpsEncrypted);
+    expect(gwRedirect.dnsStatus, DnsSecurityStatus.trustedPublic);
+    expect(gwRedirect.hasRisk, isFalse);
+
+    expect(
+      GatewaySecurityService.classifyDns(
+        dnsServers: const ['2001:db8:cafe::53'],
+        nxdomainHijacked: false,
+      ),
+      DnsSecurityStatus.unknownExternal,
+    );
+    expect(
+      GatewaySecurityService.classifyDns(
+        dnsServers: const ['fe80::1'],
+        nxdomainHijacked: false,
+      ),
+      DnsSecurityStatus.localRouter,
+    );
+
+    // 6. Binary protocol fixes: CoAP RFC 7252 NON packet, DNS decompression guard & NetBIOS zero-MAC
+    expect(LanIdentityService.coapWellKnownPacket.length, 21);
+    expect(LanIdentityService.coapWellKnownPacket[0], 0x50); // CoAP v1 NON
+    expect(LanIdentityService.coapWellKnownPacket[5], 0x2e); // '.' in ".well-known"
+    expect(
+      LanIdentityService.decodeDnsName(Uint8List.fromList([3, 97, 98, 99]), 0),
+      isNull,
+    );
+    expect(
+      LanIdentityService.decodeDnsName(Uint8List.fromList([0xC0, 0x00]), 0),
+      isNull,
+    );
+    final zeroMacNb = BytesBuilder()
+      ..add(List<int>.filled(56, 0))
+      ..addByte(1)
+      ..add('WORKSTATION    '.codeUnits)
+      ..add([0x00, 0x04, 0x00])
+      ..add([0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    final parsedNb = LanIdentityService.parseNetBiosResponse(zeroMacNb.toBytes());
+    expect(parsedNb?.hostname, 'WORKSTATION');
+    expect(parsedNb?.macAddress, isNull);
+
+    // 7. Hidden camera deduplication (1 entry per host) & non-camera PC false-positive guard
+    const dualPortCam = DiscoveredDevice(
+      ip: '192.168.0.60',
+      hostname: 'Tapo-Cam',
+      category: DeviceCategory.smartCamera,
+      openPorts: [
+        PortInfo(port: 554, serviceName: 'RTSP', isSecure: false, description: 'RTSP'),
+        PortInfo(port: 8000, serviceName: 'Hikvision', isSecure: false, description: 'Media'),
+      ],
+      vulnerabilities: [],
+    );
+    const devPc = DiscoveredDevice(
+      ip: '192.168.0.61',
+      hostname: 'Dev-Laptop',
+      category: DeviceCategory.computer,
+      openPorts: [
+        PortInfo(port: 8000, serviceName: 'HTTP-Alt', isSecure: false, description: 'Dev server'),
+        PortInfo(port: 8081, serviceName: 'HTTP-Alt', isSecure: false, description: 'Dev proxy'),
+      ],
+      vulnerabilities: [],
+    );
+    final camReport = HiddenCameraService.analyzeFromInventory(const [dualPortCam, devPc]);
+    expect(camReport.detectedCameras.length, 1);
+    expect(camReport.detectedCameras.first.ip, '192.168.0.60');
+    expect(camReport.detectedCameras.first.port, 554);
+
+    // 8. Anomaly detector flags Redis-exposed PC via baseline + on-device ML blend
+    const redisPc = DiscoveredDevice(
+      ip: '192.168.0.70',
+      hostname: 'Office-PC',
+      category: DeviceCategory.computer,
+      openPorts: [
+        PortInfo(port: 6379, serviceName: 'Redis', isSecure: false, description: 'Redis'),
+      ],
+      vulnerabilities: [],
+    );
+    final pcAnomaly = AnomalyDetectionService.analyzeNetwork(const [redisPc]).first;
+    expect(pcAnomaly.isAnomalous, isTrue);
+  });
+
   testWidgets('end-to-end Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {
     AppSettingsService().resetForTesting(isChinese: false, mode: AppOperationMode.normal);
     tester.view.physicalSize = const Size(1080, 2400);
