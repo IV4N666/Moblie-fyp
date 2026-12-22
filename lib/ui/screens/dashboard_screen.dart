@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../models/device_model.dart';
@@ -358,19 +359,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _toggleBackgroundWatchdog() async {
     final isZh = _settingsService.isChinese;
     final next = !_settingsService.watchdogEnabled;
-    if (next) {
+    _settingsService.setWatchdogEnabled(next);
+    if (next && Platform.isAndroid) {
       try {
         await Permission.notification.request();
       } catch (_) {}
     }
     final knownIps = _devices.map((d) => d.ip).toList();
-    await AndroidLanBridge.setWatchdogEnabled(
-      next,
-      intervalHours: 6,
-      knownIps: knownIps,
-      isZh: isZh,
-    );
-    _settingsService.setWatchdogEnabled(next);
+    if (Platform.isAndroid) {
+      await AndroidLanBridge.setWatchdogEnabled(
+        next,
+        intervalHours: 6,
+        knownIps: knownIps,
+        isZh: isZh,
+      );
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -1168,14 +1171,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               const Icon(Icons.tips_and_updates_outlined,
                                   size: 18, color: primaryWarm),
                               const SizedBox(width: 8),
-                              Text(
-                                isZh
-                                    ? '第一次使用？3 步完成家庭 Wi-Fi 体检'
-                                    : 'New here? 3 simple steps to check your Wi-Fi',
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                  color: deepMocha,
+                              Expanded(
+                                child: Text(
+                                  isZh
+                                      ? '第一次使用？3 步完成家庭 Wi-Fi 体检'
+                                      : 'New here? 3 simple steps to check your Wi-Fi',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: deepMocha,
+                                  ),
                                 ),
                               ),
                             ],
