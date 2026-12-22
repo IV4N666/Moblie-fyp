@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -19,7 +20,22 @@ import 'expert_dashboard_view.dart';
 import 'hidden_camera_screen.dart';
 import 'scan_summary_screen.dart';
 
-enum DeviceFilter { all, risky, clean, gateway, cameras, iot }
+enum DeviceFilter {
+  all,
+  highRisk,
+  risky,
+  clean,
+  newStrangers,
+  trusted,
+  openPorts,
+  gateway,
+  cameras,
+  iot,
+  phones,
+  computers,
+  printers,
+  entertainment,
+}
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -38,6 +54,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _isScanning = false;
   bool _isStartingScan = false;
   double _scanProgress = 0.0;
+  int? _scanEtaSec;
+  int _scanElapsedSec = 0;
+  int _scanStageIndex = 1;
+  int _scanTotalStages = 5;
+  String _scanStageLabel = '';
+  int _scanFoundCount = 0;
+  Timer? _scanTicker;
   String _scanStatusText = 'Ready to scan your home network';
   int _score = 100;
   List<DiscoveredDevice> _devices = [];
@@ -66,9 +89,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   void dispose() {
+    _stopScanTicker();
     _settingsService.removeListener(_onSettingsChanged);
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _startScanTicker() {
+    _stopScanTicker();
+    _scanTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || !_isScanning) {
+        _stopScanTicker();
+        return;
+      }
+      setState(() {
+        _scanElapsedSec++;
+        if (_scanEtaSec != null && _scanEtaSec! > 1) {
+          _scanEtaSec = _scanEtaSec! - 1;
+        }
+      });
+    });
+  }
+
+  void _stopScanTicker() {
+    _scanTicker?.cancel();
+    _scanTicker = null;
   }
 
   void _onSettingsChanged() {
@@ -190,10 +235,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() {
         _isScanning = true;
         _scanProgress = 0.25;
+        _scanEtaSec = 1;
+        _scanElapsedSec = 0;
+        _scanStageIndex = 2;
+        _scanTotalStages = 5;
+        _scanStageLabel = isZh ? '模拟扫描家庭智能网络' : 'Simulating Home Wi-Fi Sweep';
+        _scanFoundCount = 3;
         _scanStatusText = isZh
-            ? '演示模式：正在模拟扫描家庭智能网络...'
-            : 'Presentation Mode: Simulating home network scan...';
+            ? '演示模式：正在扫描 192.168.1.1 – 192.168.1.120...'
+            : 'Presentation Mode: Sweeping 192.168.1.1 – 192.168.1.120...';
         _devices = [];
+        _currentFilter = DeviceFilter.all;
       });
 
       await Future.delayed(const Duration(milliseconds: 550));
@@ -203,7 +255,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
 
       setState(() {
-        _scanProgress = 0.72;
+        _scanProgress = 0.78;
+        _scanEtaSec = 1;
+        _scanElapsedSec = 1;
+        _scanStageIndex = 5;
+        _scanStageLabel = isZh ? '端口安全体检与本地 AI 分析' : 'Security Audit & Local AI Check';
+        _scanFoundCount = 8;
         _scanStatusText = isZh
             ? '正在检测路由器、智能摄像头与家庭设备安全隐患...'
             : 'Auditing smart camera, gateway router, and home appliances...';
@@ -236,6 +293,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           newlyExposedPortAlerts: [],
         );
         _isScanning = false;
+        _scanProgress = 1.0;
+        _scanEtaSec = 0;
         _hasCompletedScan = true;
         _scanStatusText = isZh
             ? '体检完成：共发现 ${demoDevices.length} 台联网设备。'
@@ -253,16 +312,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
       final ctx = await _netInfoService.getCurrentNetworkContext();
       if (!mounted) return;
+      final estInit = ((ctx.hostIpsToScan().length / 254.0).clamp(0.25, 4.0) *
+              (Platform.isAndroid ? 26.0 : 18.0))
+          .round();
       setState(() {
         _networkContext = ctx;
         _isScanning = true;
-        _scanProgress = 0.0;
+        _scanProgress = 0.02;
+        _scanEtaSec = estInit;
+        _scanElapsedSec = 0;
+        _scanStageIndex = 1;
+        _scanTotalStages = 5;
+        _scanStageLabel = isZh ? '广播发现智能家居与手机' : 'Listening to Wi-Fi Broadcasts';
+        _scanFoundCount = 0;
         _scanStatusText = isZh
             ? '正在扫描 ${ctx.wifiSsid} 上的家庭设备...'
             : 'Scanning devices on ${ctx.wifiSsid}...';
         _devices = [];
+        _currentFilter = DeviceFilter.all;
         _score = 100;
       });
+      _startScanTicker();
 
       final results = await _scannerService.scanSubnet(
         subnetPrefix: ctx.subnetPrefix,
@@ -271,15 +341,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
         networkContext: ctx,
         onProgress: (progress) {
           if (mounted) {
+            final curZh = _settingsService.isChinese;
             setState(() {
               _scanProgress = progress.ratio;
+              _scanEtaSec = progress.estimatedRemainingSec ?? _scanEtaSec;
+              _scanStageIndex = progress.stageIndex;
+              _scanTotalStages = progress.totalStages;
+              _scanFoundCount = progress.devicesFound;
+              _scanStageLabel = curZh
+                  ? (progress.stageLabelZh ?? '正在扫描家庭网络')
+                  : (progress.stageLabelEn ?? 'Scanning Home Wi-Fi');
               _scanStatusText = progress.isCancelled
-                  ? (isZh
+                  ? (curZh
                       ? '已暂停扫描，正在显示已发现的设备...'
                       : 'Scan paused. Displaying discovered devices...')
-                  : (isZh
-                      ? '正在检查 ${progress.currentScanningIp} (${(progress.ratio * 100).toInt()}%) • 已发现 ${progress.devicesFound} 台'
-                      : 'Inspecting ${progress.currentScanningIp} (${(progress.ratio * 100).toInt()}%) • ${progress.devicesFound} devices');
+                  : (curZh
+                      ? '正在检查 ${progress.currentScanningIp}'
+                      : 'Inspecting ${progress.currentScanningIp}');
             });
           }
         },
@@ -331,6 +409,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         }
       }
     } finally {
+      _stopScanTicker();
       _isStartingScan = false;
       if (mounted && _isScanning) {
         setState(() => _isScanning = false);
@@ -612,28 +691,62 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   List<DiscoveredDevice> get _filteredDevices {
+    final newStrangerIps = _lastDiff?.newUntrustedIps ?? const <String>{};
     return _devices.where((device) {
       if (_searchQuery.isNotEmpty) {
         final q = _searchQuery.toLowerCase();
         final matchesName = device.displayName.toLowerCase().contains(q);
         final matchesIp = device.ip.contains(q);
         final matchesVendor = device.vendor.toLowerCase().contains(q);
-        if (!matchesName && !matchesIp && !matchesVendor) return false;
+        final matchesMac =
+            (device.macAddress ?? '').toLowerCase().contains(q);
+        final matchesPort = device.openPorts.any(
+          (p) =>
+              p.port.toString() == q ||
+              p.serviceName.toLowerCase().contains(q),
+        );
+        if (!matchesName &&
+            !matchesIp &&
+            !matchesVendor &&
+            !matchesMac &&
+            !matchesPort) {
+          return false;
+        }
       }
 
       switch (_currentFilter) {
         case DeviceFilter.all:
           return true;
+        case DeviceFilter.highRisk:
+          return device.vulnerabilities.any(
+            (v) =>
+                v.riskLevel == RiskLevel.critical ||
+                v.riskLevel == RiskLevel.high,
+          );
         case DeviceFilter.risky:
           return device.hasIssues;
         case DeviceFilter.clean:
           return !device.hasIssues;
+        case DeviceFilter.newStrangers:
+          return newStrangerIps.contains(device.ip);
+        case DeviceFilter.trusted:
+          return device.isTrusted;
+        case DeviceFilter.openPorts:
+          return device.openPorts.isNotEmpty;
         case DeviceFilter.gateway:
           return device.category == DeviceCategory.gateway;
         case DeviceFilter.cameras:
           return device.category == DeviceCategory.smartCamera;
         case DeviceFilter.iot:
           return device.category == DeviceCategory.iotDevice;
+        case DeviceFilter.phones:
+          return device.category == DeviceCategory.phoneOrTablet;
+        case DeviceFilter.computers:
+          return device.category == DeviceCategory.computer;
+        case DeviceFilter.printers:
+          return device.category == DeviceCategory.printer;
+        case DeviceFilter.entertainment:
+          return device.category == DeviceCategory.entertainment;
       }
     }).toList();
   }
@@ -958,6 +1071,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               isScanning: _isScanning,
               scanProgress: _scanProgress,
               scanStatusText: _scanStatusText,
+              scanEtaSec: _scanEtaSec,
+              scanElapsedSec: _scanElapsedSec,
+              scanStageLabel: _scanStageLabel.isNotEmpty
+                  ? '[$_scanStageIndex/$_scanTotalStages] $_scanStageLabel'
+                  : '',
+              scanFoundCount: _scanFoundCount,
               isDemoMode: _isDemoMode,
               onReScan: _startNetworkScan,
               onStopScan: _cancelCurrentScan,
@@ -1194,23 +1313,180 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ],
                   ),
                   if (_isScanning) ...[
-                    const SizedBox(height: 10),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: LinearProgressIndicator(
-                        value: _scanProgress,
-                        minHeight: 6,
-                        backgroundColor: const Color(0xFFEFEBE9),
-                        valueColor:
-                            const AlwaysStoppedAnimation<Color>(primaryWarm),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: const Color(0xFFEAE2DC)),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.03),
+                            blurRadius: 8,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      _scanStatusText,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                          fontSize: 11, color: Color(0xFF8D6E63)),
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween<double>(
+                          end: _scanProgress.clamp(0.0, 1.0),
+                        ),
+                        duration: const Duration(milliseconds: 360),
+                        curve: Curves.easeOutCubic,
+                        builder: (context, animVal, _) {
+                          final pct = (animVal * 100).round();
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: warmCream,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Text(
+                                      isZh
+                                          ? '步骤 $_scanStageIndex/$_scanTotalStages'
+                                          : 'Step $_scanStageIndex/$_scanTotalStages',
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.bold,
+                                        color: primaryWarm,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      _scanStageLabel.isNotEmpty
+                                          ? _scanStageLabel
+                                          : (isZh
+                                              ? '正在体检家庭 Wi-Fi'
+                                              : 'Checking Home Wi-Fi'),
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.bold,
+                                        color: deepMocha,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '$pct%',
+                                    style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                      color: primaryWarm,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  height: 10,
+                                  child: Stack(
+                                    children: [
+                                      Positioned.fill(
+                                        child: Container(
+                                            color: const Color(0xFFEFEBE9)),
+                                      ),
+                                      Positioned.fill(
+                                        child: FractionallySizedBox(
+                                          alignment: Alignment.centerLeft,
+                                          widthFactor: animVal.clamp(0.02, 1.0),
+                                          heightFactor: 1.0,
+                                          child: Container(
+                                            decoration: const BoxDecoration(
+                                              gradient: LinearGradient(
+                                                colors: [
+                                                  Color(0xFF8D6E63),
+                                                  Color(0xFF6D4C41),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 4,
+                                alignment: WrapAlignment.spaceBetween,
+                                children: [
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.schedule_rounded,
+                                          size: 13.5, color: softBrown),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        ScannerService.formatEta(
+                                          _scanEtaSec,
+                                          isZh: isZh,
+                                        ),
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: deepMocha,
+                                        ),
+                                      ),
+                                      if (_scanElapsedSec > 0) ...[
+                                        Text(
+                                          isZh
+                                              ? '（已用 ${_scanElapsedSec}s）'
+                                              : ' (${_scanElapsedSec}s)',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: Colors.grey.shade600,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.devices_rounded,
+                                          size: 13.5, color: Color(0xFF2D6A4F)),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        isZh
+                                            ? '已发现 $_scanFoundCount 台设备'
+                                            : '$_scanFoundCount devices found',
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: Color(0xFF2D6A4F),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 5),
+                              Text(
+                                _scanStatusText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontSize: 11, color: softBrown),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
                     ),
                   ],
                   const SizedBox(height: 16),
@@ -1517,14 +1793,50 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     const SizedBox(height: 14),
                   ],
 
+                  // Large / Shared Campus-Office Network Advisory Banner
+                  if (_hasCompletedScan &&
+                      !_isDemoMode &&
+                      ((_networkContext?.prefixLength ?? 24) < 22 ||
+                          _devices.length >= 25)) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF8E1),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFFFFE082)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.apartment_rounded,
+                              size: 20, color: Color(0xFFD97706)),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              isZh
+                                  ? '检测到大型多人网络（/${_networkContext?.prefixLength ?? 24} 或 ${_devices.length} 台设备）：已自动限定在您所在的 /24 小网段安全扫描。可直接用下方标签或搜索端口号（如 445、554）快速定位目标。'
+                                  : 'Large shared network detected (/${_networkContext?.prefixLength ?? 24}, ${_devices.length} hosts): Active sweep is safely capped to your local /24 segment. Use the filter chips or search by port (e.g. 445, 554) to focus quickly.',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: Color(0xFF5D4037),
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
                   // Search Bar & Filter Chips
                   if (_devices.isNotEmpty) ...[
                     TextField(
                       controller: _searchController,
                       decoration: InputDecoration(
                         hintText: isZh
-                            ? '按设备名称、IP 或品牌搜索...'
-                            : 'Search device by name, IP, or brand...',
+                            ? '按设备名、IP、品牌、MAC 或端口号（如 554）搜索...'
+                            : 'Search by name, IP, brand, MAC, or port (e.g. 554)...',
                         hintStyle: const TextStyle(
                             fontSize: 12.5, color: Color(0xFFA1887F)),
                         prefixIcon: const Icon(Icons.search_rounded,
@@ -1558,41 +1870,142 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                     const SizedBox(height: 8),
 
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _buildFilterChip(
-                            isZh
-                                ? '全部 (${_devices.length})'
-                                : 'All (${_devices.length})',
-                            DeviceFilter.all,
+                    Builder(
+                      builder: (context) {
+                        final highRiskCount = _devices
+                            .where((d) => d.vulnerabilities.any(
+                                  (v) =>
+                                      v.riskLevel == RiskLevel.critical ||
+                                      v.riskLevel == RiskLevel.high,
+                                ))
+                            .length;
+                        final newStrangerCount =
+                            _lastDiff?.newUntrustedIps.length ?? 0;
+                        final trustedCount =
+                            _devices.where((d) => d.isTrusted).length;
+                        final openPortsCount = _devices
+                            .where((d) => d.openPorts.isNotEmpty)
+                            .length;
+                        final phoneCount = _devices
+                            .where((d) =>
+                                d.category == DeviceCategory.phoneOrTablet)
+                            .length;
+                        final pcCount = _devices
+                            .where((d) => d.category == DeviceCategory.computer)
+                            .length;
+                        final tvCount = _devices
+                            .where((d) =>
+                                d.category == DeviceCategory.entertainment)
+                            .length;
+                        final printerCount = _devices
+                            .where((d) => d.category == DeviceCategory.printer)
+                            .length;
+
+                        return SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              _buildFilterChip(
+                                isZh
+                                    ? '全部 (${_devices.length})'
+                                    : 'All (${_devices.length})',
+                                DeviceFilter.all,
+                              ),
+                              if (highRiskCount > 0) ...[
+                                const SizedBox(width: 6),
+                                _buildFilterChip(
+                                  isZh
+                                      ? '高危 ($highRiskCount)'
+                                      : 'High Risk ($highRiskCount)',
+                                  DeviceFilter.highRisk,
+                                ),
+                              ],
+                              const SizedBox(width: 6),
+                              _buildFilterChip(
+                                isZh
+                                    ? '待处理 ($riskyDevicesCount)'
+                                    : 'Risky ($riskyDevicesCount)',
+                                DeviceFilter.risky,
+                              ),
+                              const SizedBox(width: 6),
+                              _buildFilterChip(
+                                isZh
+                                    ? '很安全 (${_devices.length - riskyDevicesCount})'
+                                    : 'Safe (${_devices.length - riskyDevicesCount})',
+                                DeviceFilter.clean,
+                              ),
+                              if (newStrangerCount > 0) ...[
+                                const SizedBox(width: 6),
+                                _buildFilterChip(
+                                  isZh
+                                      ? '新增陌生 ($newStrangerCount)'
+                                      : 'New ($newStrangerCount)',
+                                  DeviceFilter.newStrangers,
+                                ),
+                              ],
+                              if (trustedCount > 0) ...[
+                                const SizedBox(width: 6),
+                                _buildFilterChip(
+                                  isZh
+                                      ? '已信任 ($trustedCount)'
+                                      : 'Trusted ($trustedCount)',
+                                  DeviceFilter.trusted,
+                                ),
+                              ],
+                              if (openPortsCount > 0) ...[
+                                const SizedBox(width: 6),
+                                _buildFilterChip(
+                                  isZh
+                                      ? '开放端口 ($openPortsCount)'
+                                      : 'Open Ports ($openPortsCount)',
+                                  DeviceFilter.openPorts,
+                                ),
+                              ],
+                              const SizedBox(width: 6),
+                              _buildFilterChip(
+                                  isZh ? '路由器' : 'Routers', DeviceFilter.gateway),
+                              const SizedBox(width: 6),
+                              _buildFilterChip(
+                                  isZh ? '摄像头' : 'Cameras', DeviceFilter.cameras),
+                              if (phoneCount > 0) ...[
+                                const SizedBox(width: 6),
+                                _buildFilterChip(
+                                  isZh
+                                      ? '手机/平板 ($phoneCount)'
+                                      : 'Phones ($phoneCount)',
+                                  DeviceFilter.phones,
+                                ),
+                              ],
+                              if (pcCount > 0) ...[
+                                const SizedBox(width: 6),
+                                _buildFilterChip(
+                                  isZh ? '电脑 ($pcCount)' : 'PCs ($pcCount)',
+                                  DeviceFilter.computers,
+                                ),
+                              ],
+                              if (tvCount > 0) ...[
+                                const SizedBox(width: 6),
+                                _buildFilterChip(
+                                  isZh ? '电视/影音 ($tvCount)' : 'TV/Media ($tvCount)',
+                                  DeviceFilter.entertainment,
+                                ),
+                              ],
+                              if (printerCount > 0) ...[
+                                const SizedBox(width: 6),
+                                _buildFilterChip(
+                                  isZh
+                                      ? '打印机 ($printerCount)'
+                                      : 'Printers ($printerCount)',
+                                  DeviceFilter.printers,
+                                ),
+                              ],
+                              const SizedBox(width: 6),
+                              _buildFilterChip(
+                                  isZh ? '智能家电' : 'Smart IoT', DeviceFilter.iot),
+                            ],
                           ),
-                          const SizedBox(width: 6),
-                          _buildFilterChip(
-                            isZh
-                                ? '待处理 ($riskyDevicesCount)'
-                                : 'Risky ($riskyDevicesCount)',
-                            DeviceFilter.risky,
-                          ),
-                          const SizedBox(width: 6),
-                          _buildFilterChip(
-                            isZh
-                                ? '很安全 (${_devices.length - riskyDevicesCount})'
-                                : 'Safe (${_devices.length - riskyDevicesCount})',
-                            DeviceFilter.clean,
-                          ),
-                          const SizedBox(width: 6),
-                          _buildFilterChip(
-                              isZh ? '路由器' : 'Routers', DeviceFilter.gateway),
-                          const SizedBox(width: 6),
-                          _buildFilterChip(
-                              isZh ? '摄像头' : 'Cameras', DeviceFilter.cameras),
-                          const SizedBox(width: 6),
-                          _buildFilterChip(
-                              isZh ? '智能家电' : 'Smart IoT', DeviceFilter.iot),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                     const SizedBox(height: 12),
                   ],

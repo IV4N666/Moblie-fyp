@@ -17,6 +17,12 @@ class ScannerProgress {
   final String currentScanningIp;
   final int devicesFound;
   final bool isCancelled;
+  final double? weightedRatio;
+  final int? estimatedRemainingSec;
+  final int stageIndex;
+  final int totalStages;
+  final String? stageLabelEn;
+  final String? stageLabelZh;
 
   ScannerProgress({
     required this.completedHosts,
@@ -24,9 +30,17 @@ class ScannerProgress {
     required this.currentScanningIp,
     required this.devicesFound,
     this.isCancelled = false,
+    this.weightedRatio,
+    this.estimatedRemainingSec,
+    this.stageIndex = 1,
+    this.totalStages = 5,
+    this.stageLabelEn,
+    this.stageLabelZh,
   });
 
-  double get ratio => totalHosts == 0 ? 0 : completedHosts / totalHosts;
+  double get ratio => (weightedRatio ??
+          (totalHosts == 0 ? 0.0 : completedHosts / totalHosts))
+      .clamp(0.0, 1.0);
 }
 
 class _LivenessResult {
@@ -185,6 +199,47 @@ class ScannerService {
     return a.compareTo(b);
   }
 
+  /// Computes a smooth, live-calibrated ETA (seconds) blending a subnet-scaled prior
+  /// with observed real throughput so early startup jitter never spikes to wild numbers.
+  static int estimateRemainingSeconds({
+    required double ratio,
+    required int elapsedMs,
+    required double priorTotalSec,
+    int? previousEtaSec,
+  }) {
+    final r = ratio.clamp(0.0, 1.0);
+    if (r >= 0.99) return 0;
+    final safePrior = priorTotalSec.clamp(1.0, 600.0);
+    if (r <= 0.01 || elapsedMs <= 0) {
+      return safePrior.round().clamp(1, 600);
+    }
+    final elapsedSec = elapsedMs / 1000.0;
+    final observedTotal = (elapsedSec / r).clamp(1.0, 600.0);
+    final obsWeight = (r / 0.25).clamp(0.0, 1.0);
+    final estTotal = safePrior * (1.0 - obsWeight) + observedTotal * obsWeight;
+    final rawRem = (estTotal - elapsedSec).ceil().clamp(1, 600);
+    if (previousEtaSec != null && previousEtaSec > 0) {
+      return (previousEtaSec * 0.35 + rawRem * 0.65).round().clamp(1, 600);
+    }
+    return rawRem;
+  }
+
+  /// Human-friendly bilingual ETA formatter.
+  static String formatEta(int? seconds, {required bool isZh}) {
+    if (seconds == null) {
+      return isZh ? '正在估算剩余时间...' : 'Estimating time...';
+    }
+    if (seconds <= 0) {
+      return isZh ? '即将完成' : 'Finishing...';
+    }
+    if (seconds < 60) {
+      return isZh ? '预计剩余约 $seconds 秒' : '~$seconds s left';
+    }
+    final m = seconds ~/ 60;
+    final s = seconds % 60;
+    return isZh ? '预计剩余约 $m 分 $s 秒' : '~${m}m ${s}s left';
+  }
+
   static DiscoveredDevice _hydrateSavedMetadata(DiscoveredDevice device) {
     final history = HistoryService();
     final savedAlias = history.getCustomAlias(device.ip);
@@ -224,17 +279,64 @@ class ScannerService {
 
     final targetIps = ctx.hostIpsToScan();
     final int totalSteps = targetIps.length + 50;
+    final scanWatch = Stopwatch()..start();
+    final double subnetScale = (targetIps.length / 254.0).clamp(0.25, 4.0);
+    final double priorTotalSec =
+        (Platform.isAndroid ? 26.0 : 18.0) * subnetScale;
+    double lastEmittedRatio = 0.0;
+    int? lastEtaSec;
+
+    void emitProgress({
+      required double ratio,
+      required int completedHosts,
+      required String currentTarget,
+      required int devicesFound,
+      required int stageIndex,
+      required String stageLabelEn,
+      required String stageLabelZh,
+      bool isCancelled = false,
+    }) {
+      final clamped = ratio.clamp(0.0, 1.0);
+      if (clamped > lastEmittedRatio) {
+        lastEmittedRatio = clamped;
+      }
+      final eta = isCancelled
+          ? 0
+          : estimateRemainingSeconds(
+              ratio: lastEmittedRatio,
+              elapsedMs: scanWatch.elapsedMilliseconds,
+              priorTotalSec: priorTotalSec,
+              previousEtaSec: lastEtaSec,
+            );
+      lastEtaSec = eta;
+      onProgress?.call(ScannerProgress(
+        completedHosts: completedHosts,
+        totalHosts: totalSteps,
+        currentScanningIp: currentTarget,
+        devicesFound: devicesFound,
+        isCancelled: isCancelled,
+        weightedRatio: lastEmittedRatio,
+        estimatedRemainingSec: eta,
+        stageIndex: stageIndex,
+        totalStages: 5,
+        stageLabelEn: stageLabelEn,
+        stageLabelZh: stageLabelZh,
+      ));
+    }
 
     // Acquire Android WifiManager.MulticastLock, bind TRANSPORT_WIFI, and start privileged NsdManager
     final nativeBegin = await AndroidLanBridge.beginLanScan();
     final nativeSessionId = (nativeBegin?['sessionId'] as num?)?.toInt();
     try {
-      onProgress?.call(ScannerProgress(
+      emitProgress(
+        ratio: 0.03,
         completedHosts: 4,
-        totalHosts: totalSteps,
-        currentScanningIp: 'mDNS, UPnP & IoT Broadcast...',
+        currentTarget: 'mDNS, UPnP & IoT Broadcast...',
         devicesFound: 0,
-      ));
+        stageIndex: 1,
+        stageLabelEn: 'Listening to Wi-Fi Broadcasts',
+        stageLabelZh: '广播发现智能家居与手机',
+      );
 
       // Phase 0: 2-wave mDNS, SSDP/UPnP XML, Xiaomi miIO, Windows/ONVIF WSD, Kasa/Tapo, Tuya, WiZ, CoAP
       final multicastHints =
@@ -290,30 +392,58 @@ class ScannerService {
       }
 
       mergeNsdMap(await AndroidLanBridge.getNsdHosts());
+      emitProgress(
+        ratio: 0.08,
+        completedHosts: 10,
+        currentTarget: 'mDNS / NSD / UPnP Ready',
+        devicesFound: liveMap.length,
+        stageIndex: 1,
+        stageLabelEn: 'Listening to Wi-Fi Broadcasts',
+        stageLabelZh: '广播发现智能家居与手机',
+      );
 
-      // Phase 1A (Android Native): Paced in-process IPPROTO_ICMP + Connected UDP:33434 sweep (0 child processes!)
+      // Phase 1A (Android Native): Chunked in-process IPPROTO_ICMP + UDP:33434 sweep (updates bar smoothly!)
       if (Platform.isAndroid && !_isScanCancelled) {
-        onProgress?.call(ScannerProgress(
-          completedHosts: 12,
-          totalHosts: totalSteps,
-          currentScanningIp: 'ICMP & UDP Wake Sweep...',
-          devicesFound: liveMap.length,
-        ));
-        final fastHits =
-            await AndroidLanBridge.fastIcmpAndUdpSweep(targetIps, timeoutMs: 520);
-        fastHits.forEach((ip, rtt) {
-          if (ctx.containsIp(ip)) {
-            liveMap.putIfAbsent(
-              ip,
-              () => _LivenessResult(
-                ip: ip,
-                isAlive: true,
-                rttMs: rtt,
-                openWakePorts: <int>{},
-              ),
-            );
-          }
-        });
+        const int icmpChunkSize = 128;
+        for (int c = 0; c < targetIps.length && !_isScanCancelled; c += icmpChunkSize) {
+          final cEnd = (c + icmpChunkSize > targetIps.length)
+              ? targetIps.length
+              : c + icmpChunkSize;
+          final wave = targetIps.sublist(c, cEnd);
+          emitProgress(
+            ratio: 0.08 + 0.10 * (c / targetIps.length),
+            completedHosts: 12,
+            currentTarget: 'ICMP/UDP Wake (${wave.first} – ${wave.last})',
+            devicesFound: liveMap.length,
+            stageIndex: 2,
+            stageLabelEn: 'Fast ICMP & UDP Wake Sweep',
+            stageLabelZh: '快速唤醒在线设备',
+          );
+          final fastHits =
+              await AndroidLanBridge.fastIcmpAndUdpSweep(wave, timeoutMs: 520);
+          fastHits.forEach((ip, rtt) {
+            if (ctx.containsIp(ip)) {
+              liveMap.putIfAbsent(
+                ip,
+                () => _LivenessResult(
+                  ip: ip,
+                  isAlive: true,
+                  rttMs: rtt,
+                  openWakePorts: <int>{},
+                ),
+              );
+            }
+          });
+          emitProgress(
+            ratio: 0.08 + 0.10 * (cEnd / targetIps.length),
+            completedHosts: 14,
+            currentTarget: wave.last,
+            devicesFound: liveMap.length,
+            stageIndex: 2,
+            stageLabelEn: 'Fast ICMP & UDP Wake Sweep',
+            stageLabelZh: '快速唤醒在线设备',
+          );
+        }
       }
 
       // Phase 1B: ARP-paced TCP SYN/RST + shared-socket UDP (:5353 mDNS QU, :137 NetBIOS, :54321 miIO)
@@ -355,13 +485,16 @@ class ScannerService {
       try {
         for (int start = 0; start < targetIps.length; start += batchSize) {
           if (_isScanCancelled) {
-            onProgress?.call(ScannerProgress(
+            emitProgress(
+              ratio: lastEmittedRatio,
               completedHosts: completed,
-              totalHosts: totalSteps,
-              currentScanningIp: targetIps[start],
+              currentTarget: targetIps[start],
               devicesFound: liveMap.length,
+              stageIndex: 3,
+              stageLabelEn: 'Active Subnet Sweep',
+              stageLabelZh: '全网段设备深度探测',
               isCancelled: true,
-            ));
+            );
             break;
           }
 
@@ -411,13 +544,17 @@ class ScannerService {
           }
 
           completed = 16 + end;
-          onProgress?.call(ScannerProgress(
+          final phase1bFrac = end / (targetIps.isEmpty ? 1 : targetIps.length);
+          emitProgress(
+            ratio: 0.18 + 0.34 * phase1bFrac,
             completedHosts: completed,
-            totalHosts: totalSteps,
-            currentScanningIp: slice.last,
+            currentTarget: slice.last,
             devicesFound: liveMap.length,
+            stageIndex: 3,
+            stageLabelEn: 'Active Subnet Sweep',
+            stageLabelZh: '全网段设备深度探测',
             isCancelled: _isScanCancelled,
-          ));
+          );
         }
         await Future.delayed(const Duration(milliseconds: 120));
       } finally {
@@ -444,39 +581,70 @@ class ScannerService {
       mergeNsdMap(await AndroidLanBridge.getNsdHosts());
 
       // Phase 1C: Deep Stealth & DTIM-Sleep Verification on Remaining Quiet In-Subnet IPs
+      // Chunked into 64-IP waves (matches native 72-thread pool) for smooth live progress & instant cancel!
       if (!_isScanCancelled) {
         final quietLocalIps = targetIps
             .where((ip) => !liveMap.containsKey(ip) && ctx.containsIp(ip))
             .toList();
         if (Platform.isAndroid && quietLocalIps.isNotEmpty) {
-          onProgress?.call(ScannerProgress(
-            completedHosts: targetIps.length + 22,
-            totalHosts: totalSteps,
-            currentScanningIp: 'Layer-2 ARP Stealth Verification...',
-            devicesFound: liveMap.length,
-          ));
-          final oracle = await AndroidLanBridge.arpStealthSweep(
-            quietLocalIps,
-            timeoutMs: 3650,
-          );
-          oracle.direct.forEach((ip, rtt) {
-            if (!ctx.containsIp(ip)) return;
-            liveMap.putIfAbsent(
-              ip,
-              () => _LivenessResult(
-                ip: ip,
-                isAlive: true,
-                rttMs: rtt,
-                openWakePorts: <int>{},
-              ),
+          const int arpWaveSize = 64;
+          final allStealth = <String, int>{};
+          bool detectedProxyArp = false;
+          for (int w = 0;
+              w < quietLocalIps.length && !_isScanCancelled;
+              w += arpWaveSize) {
+            final wEnd = (w + arpWaveSize > quietLocalIps.length)
+                ? quietLocalIps.length
+                : w + arpWaveSize;
+            final wave = quietLocalIps.sublist(w, wEnd);
+            emitProgress(
+              ratio: 0.52 + 0.34 * (w / quietLocalIps.length),
+              completedHosts: targetIps.length + 20,
+              currentTarget: 'ARP Stealth (${wave.first} – ${wave.last})',
+              devicesFound: liveMap.length,
+              stageIndex: 4,
+              stageLabelEn: 'Layer-2 Stealth Device Check',
+              stageLabelZh: '深度排查休眠与防隐身设备',
             );
-          });
-          // Proxy-ARP / AP-Isolation Guard: reject both large absolute floods (>35) and whole-subnet ratio floods
-          final looksLikeProxyArp = oracle.stealth.length > 35 ||
+            final oracle = await AndroidLanBridge.arpStealthSweep(
+              wave,
+              timeoutMs: 3650,
+            );
+            oracle.direct.forEach((ip, rtt) {
+              if (!ctx.containsIp(ip)) return;
+              liveMap.putIfAbsent(
+                ip,
+                () => _LivenessResult(
+                  ip: ip,
+                  isAlive: true,
+                  rttMs: rtt,
+                  openWakePorts: <int>{},
+                ),
+              );
+            });
+            // Early Proxy-ARP short-circuit: if an entire wave answers stealth, skip remaining waves
+            if (wave.length >= 6 && oracle.stealth.length >= wave.length - 1) {
+              detectedProxyArp = true;
+              break;
+            }
+            allStealth.addAll(oracle.stealth);
+            emitProgress(
+              ratio: 0.52 + 0.34 * (wEnd / quietLocalIps.length),
+              completedHosts: targetIps.length + 24,
+              currentTarget: wave.last,
+              devicesFound: liveMap.length,
+              stageIndex: 4,
+              stageLabelEn: 'Layer-2 Stealth Device Check',
+              stageLabelZh: '深度排查休眠与防隐身设备',
+            );
+          }
+          // Proxy-ARP / AP-Isolation Guard: reject large absolute floods (>35) or whole-subnet ratio floods
+          final looksLikeProxyArp = detectedProxyArp ||
+              allStealth.length > 35 ||
               (quietLocalIps.length >= 6 &&
-                  oracle.stealth.length >= quietLocalIps.length - 1);
+                  allStealth.length >= quietLocalIps.length - 1);
           if (!looksLikeProxyArp) {
-            oracle.stealth.forEach((ip, rtt) {
+            allStealth.forEach((ip, rtt) {
               if (!ctx.containsIp(ip)) return;
               liveMap.putIfAbsent(
                 ip,
@@ -515,6 +683,15 @@ class ScannerService {
                 }
               }
             }));
+            emitProgress(
+              ratio: 0.52 + 0.34 * (pEnd / quietLocalIps.length),
+              completedHosts: targetIps.length + 24,
+              currentTarget: wave.last,
+              devicesFound: liveMap.length,
+              stageIndex: 4,
+              stageLabelEn: 'ICMP Stealth Verification',
+              stageLabelZh: '深度排查休眠与防隐身设备',
+            );
           }
         }
       }
@@ -525,6 +702,15 @@ class ScannerService {
       final List<DiscoveredDevice> discovered = [];
       final liveList = liveMap.values.toList();
       const int auditConcurrency = 6;
+      emitProgress(
+        ratio: 0.86,
+        completedHosts: targetIps.length + 30,
+        currentTarget: liveList.isNotEmpty ? liveList.first.ip : gatewayIp,
+        devicesFound: liveList.length,
+        stageIndex: 5,
+        stageLabelEn: 'Security Audit & Local AI Check',
+        stageLabelZh: '端口安全体检与本地 AI 分析',
+      );
       for (int i = 0; i < liveList.length; i += auditConcurrency) {
         if (_isScanCancelled) break;
         final end = (i + auditConcurrency > liveList.length)
@@ -545,16 +731,29 @@ class ScannerService {
           discovered.add(_hydrateSavedMetadata(dev));
         }
 
-        onProgress?.call(ScannerProgress(
-          completedHosts: targetIps.length +
-              30 +
-              ((end / (liveList.isEmpty ? 1 : liveList.length)) * 20).round(),
-          totalHosts: totalSteps,
-          currentScanningIp: chunk.last.ip,
-          devicesFound: discovered.length,
+        final auditFrac = end / (liveList.isEmpty ? 1 : liveList.length);
+        emitProgress(
+          ratio: 0.86 + 0.13 * auditFrac,
+          completedHosts: targetIps.length + 30 + (auditFrac * 20).round(),
+          currentTarget: chunk.last.ip,
+          devicesFound: liveList.length,
+          stageIndex: 5,
+          stageLabelEn: 'Security Audit & Local AI Check',
+          stageLabelZh: '端口安全体检与本地 AI 分析',
           isCancelled: _isScanCancelled,
-        ));
+        );
       }
+
+      emitProgress(
+        ratio: 1.0,
+        completedHosts: totalSteps,
+        currentTarget: gatewayIp,
+        devicesFound: discovered.length,
+        stageIndex: 5,
+        stageLabelEn: 'Finalizing Report',
+        stageLabelZh: '正在生成体检结果',
+        isCancelled: _isScanCancelled,
+      );
 
       discovered.sort((a, b) {
         if (a.category == DeviceCategory.gateway &&

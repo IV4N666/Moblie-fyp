@@ -657,6 +657,37 @@ void main() {
     );
     final pcAnomaly = AnomalyDetectionService.analyzeNetwork(const [redisPc]).first;
     expect(pcAnomaly.isAnomalous, isTrue);
+
+    // 9. Real-time weighted progress & smoothed ETA calculation
+    expect(
+      ScannerService.estimateRemainingSeconds(
+        ratio: 0.50,
+        elapsedMs: 10000,
+        priorTotalSec: 26.0,
+      ),
+      10,
+    );
+    expect(
+      ScannerService.estimateRemainingSeconds(
+        ratio: 1.0,
+        elapsedMs: 20000,
+        priorTotalSec: 26.0,
+      ),
+      0,
+    );
+    expect(ScannerService.formatEta(12, isZh: true), '预计剩余约 12 秒');
+    expect(ScannerService.formatEta(75, isZh: false), '~1m 15s left');
+    expect(ScannerService.formatEta(0, isZh: true), '即将完成');
+    final weightedProg = ScannerProgress(
+      completedHosts: 10,
+      totalHosts: 304,
+      currentScanningIp: '192.168.0.64',
+      devicesFound: 4,
+      weightedRatio: 0.64,
+      estimatedRemainingSec: 9,
+      stageIndex: 4,
+    );
+    expect(weightedProg.ratio, closeTo(0.64, 0.001));
   });
 
   testWidgets('end-to-end Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {

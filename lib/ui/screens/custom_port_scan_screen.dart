@@ -47,6 +47,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
   int _runId = 0;
   int _scannedCount = 0;
   int _totalPorts = 0;
+  int? _etaSec;
   double _timeoutMs = 220.0;
 
   final List<CustomPortResult> _results = [];
@@ -166,14 +167,18 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
     }
 
     final runId = ++_runId;
+    const int batchSize = 15;
+    final swTotal = Stopwatch()..start();
+    final priorSec =
+        ((ports.length / batchSize).ceil() * (_timeoutMs / 1000.0)).clamp(1.0, 120.0);
     setState(() {
       _isScanning = true;
       _results.clear();
       _scannedCount = 0;
       _totalPorts = ports.length;
+      _etaSec = priorSec.round();
     });
 
-    const int batchSize = 15;
     for (int i = 0; i < ports.length; i += batchSize) {
       if (!mounted || runId != _runId) break;
 
@@ -212,9 +217,17 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
       }));
 
       if (!mounted || runId != _runId) break;
+      final nextCount = _results.length + batchResults.length;
+      final ratio = _totalPorts == 0 ? 1.0 : nextCount / _totalPorts;
       setState(() {
         _results.addAll(batchResults);
         _scannedCount = _results.length;
+        _etaSec = ScannerService.estimateRemainingSeconds(
+          ratio: ratio,
+          elapsedMs: swTotal.elapsedMilliseconds,
+          priorTotalSec: priorSec,
+          previousEtaSec: _etaSec,
+        );
       });
     }
 
@@ -392,6 +405,60 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                     ),
                   ),
                 ),
+                if (_isScanning && _totalPorts > 0) ...[
+                  const SizedBox(height: 12),
+                  TweenAnimationBuilder<double>(
+                    tween: Tween<double>(
+                      end: (_scannedCount / _totalPorts).clamp(0.0, 1.0),
+                    ),
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, animVal, _) {
+                      final pct = (animVal * 100).round();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  ScannerService.formatEta(_etaSec, isZh: isZh),
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: primaryWarm,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '$pct% ($_scannedCount/$_totalPorts)',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: textDark,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: LinearProgressIndicator(
+                              value: animVal,
+                              minHeight: 7,
+                              backgroundColor: const Color(0xFFEFEBE9),
+                              valueColor: const AlwaysStoppedAnimation<Color>(
+                                  primaryWarm),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
               ],
             ),
           ),

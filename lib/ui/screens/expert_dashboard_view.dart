@@ -5,6 +5,7 @@ import '../../models/security_model.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/network_info_service.dart';
 import '../../services/report_export_service.dart';
+import '../../services/scanner_service.dart';
 import 'hidden_camera_screen.dart';
 import 'custom_port_scan_screen.dart';
 import 'ping_diagnostic_screen.dart';
@@ -19,6 +20,10 @@ class ExpertDashboardView extends StatelessWidget {
   final bool isScanning;
   final double scanProgress;
   final String scanStatusText;
+  final int? scanEtaSec;
+  final int scanElapsedSec;
+  final String scanStageLabel;
+  final int scanFoundCount;
   final bool isDemoMode;
   final VoidCallback onReScan;
   final VoidCallback? onStopScan;
@@ -34,6 +39,10 @@ class ExpertDashboardView extends StatelessWidget {
     this.isScanning = false,
     this.scanProgress = 0.0,
     this.scanStatusText = '',
+    this.scanEtaSec,
+    this.scanElapsedSec = 0,
+    this.scanStageLabel = '',
+    this.scanFoundCount = 0,
     this.isDemoMode = false,
     this.onStopScan,
     this.onDeviceUpdated,
@@ -387,24 +396,94 @@ class ExpertDashboardView extends StatelessWidget {
                 ],
               ),
               if (isScanning) ...[
-                const SizedBox(height: 8),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: scanProgress,
-                    minHeight: 4,
-                    backgroundColor: const Color(0xFF5D4037),
-                    valueColor: const AlwaysStoppedAnimation<Color>(
-                        Color(0xFFFFD54F)),
-                  ),
+                const SizedBox(height: 10),
+                TweenAnimationBuilder<double>(
+                  tween: Tween<double>(end: scanProgress.clamp(0.0, 1.0)),
+                  duration: const Duration(milliseconds: 350),
+                  curve: Curves.easeOutCubic,
+                  builder: (context, animVal, _) {
+                    final pct = (animVal * 100).round();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                scanStageLabel.isNotEmpty
+                                    ? scanStageLabel
+                                    : (isZh ? '正在执行全网段扫描' : 'Running Subnet Sweep'),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFFFFCCBC),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '$pct%',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                fontFamily: 'monospace',
+                                color: Color(0xFFFFD54F),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(5),
+                          child: LinearProgressIndicator(
+                            value: animVal,
+                            minHeight: 6,
+                            backgroundColor: const Color(0xFF5D4037),
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                                Color(0xFFFFD54F)),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      ScannerService.formatEta(scanEtaSec, isZh: isZh),
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFFFFE082),
+                      ),
+                    ),
+                    Text(
+                      isZh
+                          ? '已用 ${scanElapsedSec}s • 已发现 $scanFoundCount 台'
+                          : '${scanElapsedSec}s elapsed • $scanFoundCount hosts',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontFamily: 'monospace',
+                        color: Color(0xFFD7CCC8),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
                 Text(
                   scanStatusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 10.5,
+                    fontSize: 10,
                     fontFamily: 'monospace',
-                    color: Color(0xFFD7CCC8),
+                    color: Color(0xFFBCAAA4),
                   ),
                 ),
               ],
