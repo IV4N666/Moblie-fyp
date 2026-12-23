@@ -22,7 +22,7 @@ Table 6.1 outlines the unit test plan covering all core software modules.
 | Protocol Parsers | 4 | UT-04 | mDNS QU-bit PTR, UPnP XML, NetBIOS, Xiaomi miIO, TP-Link Kasa XOR, WS-Discovery | Automated unit test |
 | Anti-Piggybacking | 5 | UT-05 | Baseline snapshot diff for newly joined untrusted devices & newly exposed ports | Automated unit test |
 | Defensive Guard | 6 | UT-06 | RFC 1918 Private-LAN target guard blocking public Internet IPs/domains | Automated unit test |
-| On-Device AI & XAI | 7 | UT-07 | 24-tree Random Forest loading, 18-feature extraction, inference & Tree-Path XAI | Automated unit test |
+| On-Device AI & XAI | 7 | UT-07 | 32-tree Random Forest v2.0 loading, 18-feature extraction, inference & Tree-Path XAI | Automated unit test |
 | Gateway & DNS | 8 | UT-08 | Router HTTP/HTTPS admin check & RFC 2606 `.invalid` DNS hijack classification | Automated unit test |
 | Report & Jitter | 9 | UT-09 | RFC 4180 CSV/Markdown escaping, HTML/JSON export & RFC 3550 ping jitter | Automated unit test |
 | Background Watchdog | 10 | UT-10 | Watchdog persistence toggle (`AppSettingsService`) | Automated unit test |
@@ -41,7 +41,7 @@ Table 6.2 summarises the representative test inputs used to verify both normal a
 | Protocol Parsers | UT-04 | Real captured Xiaomi miIO hex reply (`21310020...`), TP-Link Kasa XOR packet (`{"system":{"get_sysinfo":{}}}`), WS-Discovery ONVIF XML, RFC 1035 compressed DNS-PTR bytes |
 | Anti-Piggybacking | UT-05 | Scan 1 baseline (`192.168.0.1`) vs Scan 2 adding `192.168.0.208` (Guest Phone) and opening Telnet `:23` on router |
 | Defensive Guard | UT-06 | Allowed: `192.168.0.1`, `10.0.0.5`, `printer.local`; Blocked: `8.8.8.8`, `google.com`, `999.168.0.1` |
-| On-Device AI & XAI | UT-07 | Bundled `assets/models/iot_ai_forest.json` (24 trees); clean mobile phone (`:443` only) vs compromised IP camera (`:23, :80, :554`, CVSS `9.8`) |
+| On-Device AI & XAI | UT-07 | Bundled `assets/models/iot_ai_forest.json` (32 trees, v2.0); clean mobile phone & benign Smart TV vs single-port Mirai (`:2323`, CVSS `0`), Redis PC (`:6379`), and compromised IP camera (`:23, :80, :554`, CVSS `9.8`) |
 | Gateway & DNS | UT-08 | Cleartext HTTP-only + `nxdomainHijacked=true` vs HTTPS-redirected + `1.1.1.1`/`8.8.8.8` vs unknown external DNS `45.90.28.190` |
 | Report & Jitter | UT-09 | `Samsung Smart TV 65"`, `TV | Living Room`, ping latencies `[10ms, 20ms, 14ms]` |
 | Background Watchdog | UT-10 | Boolean toggle sequence `false -> true -> false` in `AppSettingsService` |
@@ -60,7 +60,7 @@ Table 6.3 presents the unit test outcomes executed automatically via `flutter te
 | UT-04 | Multi-protocol binary & XML parsers | Xiaomi miIO, Kasa XOR JSON, ONVIF WS-Discovery, UPnP, NetBIOS, and mDNS PTR decoded accurately | All 6 protocol parsers extracted exact vendor, model, and hostname fields | Pass |
 | UT-05 | Anti-piggybacking baseline diff | Scan 2 flags `192.168.0.208` as new untrusted IP and raises 1 newly exposed port alert | `newUntrustedIps` contained `.208` and `newlyExposedPortAlerts.length == 1` | Pass |
 | UT-06 | Private-LAN target guard | Private LAN / `.local` return `true`; public IP `8.8.8.8` and `google.com` return `false` | Public Internet targets cleanly rejected; private LAN targets permitted | Pass |
-| UT-07 | 24-tree Random Forest & Tree-Path XAI | 24 trees loaded; phone -> `normal` (`<0.15`, empty drivers); camera -> `critical` (`>=0.70`, `conf>=0.85`, drivers sum to `1.0`) | Phone classified `normal` (`0.00`), camera `critical`, bilingual XAI drivers summed to `1.00` | Pass |
+| UT-07 | 32-tree Random Forest v2.0 & Tree-Path XAI | 32 trees loaded; phone & benign TV -> `normal` (`<0.15`); single-port Mirai/Redis & camera -> `critical` (`>=0.65–0.70`, drivers sum to `1.0`) | Clean phone & TV classified `normal` (`0.00`), Mirai/Redis/camera `critical`, bilingual XAI drivers summed to `1.00` | Pass |
 | UT-08 | Gateway HTTPS & DNS hijack evaluator | HTTP-only + hijacked -> `hasRisk=true`; HTTPS + `1.1.1.1` -> `hasRisk=false`; `45.90.28.190` -> `unknownExternal` | All three gateway and DNS states classified accurately | Pass |
 | UT-09 | Report escaping & RFC 3550 jitter | CSV quotes escaped, Markdown pipe escaped, HTML/JSON valid, jitter equals `8.0 ms` | All report strings and `jitterMs == 8.0` matched exactly | Pass |
 | UT-10 | Watchdog state toggle | `watchdogEnabled` toggles cleanly `false -> true -> false` | State persisted and notified listeners without error | Pass |
@@ -97,7 +97,7 @@ System testing evaluated the complete standalone Android APK (`Wi-Fi-Security-Gu
 | 2 | Manufacturer & friendly device identification (FR-02) | Combined IEEE MAC OUI lookup, UPnP `<friendlyName>`, mDNS/NSD, NetBIOS, Xiaomi miIO, and TTL OS fingerprinting (`TTL=128` -> Windows PC), filtering out noisy Spotify hex IDs | Met |
 | 3 | Curated IoT port probing & deterministic 0–100 scoring (FR-03, FR-04, FR-05) | Probed curated high-risk ports with `320 ms` timeout and max 20 parallel sockets; generated transparent 0–100 scores and 5-tier qualitative ratings without crashing any consumer device | Met |
 | 4 | Actionable remediation guidance & multi-format reports (FR-06, FR-10, FR-11) | Provided bilingual step-by-step fix checklists with interactive re-checking, plus self-contained HTML, Markdown, CSV, and JSON exports | Met |
-| 5 | Offline behavioural anomaly detection (FYP 1 Section 5.2.2) | 24-tree Random Forest (`7.3 KB` pure JSON) runs 100% offline in milliseconds with Tree-Path XAI risk drivers | Met |
+| 5 | Offline behavioural anomaly detection (FYP 1 Section 5.2.2) | 32-tree Random Forest v2.0 (`25.2 KB` pure JSON) runs 100% offline in `0.0081 ms/device` with Tree-Path XAI risk drivers | Met |
 | 6 | Continuous home protection & usability for non-technical users (NFR-01, NFR-02) | Family Mode hides raw ports behind plain-language cards, Visual Checkup Summary highlights `NEW` devices, and native `JobScheduler` alerts homeowners if strangers join | Met |
 
 ---
@@ -122,8 +122,8 @@ Table 6.6 summarises the residual security risks identified for the mobile appli
 | :--- | :---: | :--- | :--- |
 | Unauthorised scanning of third-party networks | Medium | A user or guest could scan a network they do not own | Mandatory first-launch *Authorised Home Network Notice* + RFC 1918 private-LAN-only target guard |
 | Privacy leakage of home topology | High | Uploading LAN device lists or SSIDs to cloud AI APIs would expose household habits | 100% offline on-device Random Forest inference; zero telemetry; bilingual `PRIVACY_POLICY.md` |
-| Report injection via untrusted device names | Low | Malicious device hostnames containing quotes or pipes could break CSV/Markdown exports | Strict RFC 4180 CSV escaping and Markdown cell sanitisation in `ReportExportService` |
-| False sense of security from ML score dilution | Medium | A probabilistic ML model might assign a low score to a device with an active Telnet backdoor | Rule-floor safeguard `max(ruleScore, 0.65*rule + 0.35*ml)` guarantees deterministic critical alerts are never lowered |
+| Report injection via untrusted device names | Low | Malicious device hostnames containing formulas (`=`, `+`, `-`, `@`), quotes, HTML tags, or pipes could exploit CSV/Markdown/HTML exports | CSV formula/DDE neutralisation, strict RFC 4180 quoting, and HTML/Markdown sanitisation in `ReportExportService` |
+| False sense of security from ML score dilution | Medium | A probabilistic ML model might assign a low score to a device with an active Telnet backdoor | Rule-floor + high-confidence ML elevation safeguard guarantees deterministic critical alerts are never lowered |
 
 ---
 
@@ -138,42 +138,42 @@ The system was verified against both IoT security standards and mobile applicati
 
 ## 6.6 On-Device Machine Learning Model Evaluation
 
-To validate the offline behavioural anomaly detector trained in Google Colab (`ml/train_local_ai_colab.ipynb`), a stratified 5,000-sample residential/IoT behavioural dataset across 18 features and 4 risk classes (`normal`, `low`, `suspicious`, `critical`) was split 80/20 (`N_train = 4,000`, `N_test = 1,000`).
+To validate the offline behavioural anomaly detector trained in Google Colab (`ml/train_local_ai_colab.ipynb`), an expanded 12,000-sample residential, campus/office, and IoT behavioural dataset across 18 features and 4 risk classes (`normal`, `low`, `suspicious`, `critical`)—including single-port critical IoT threats, zero-CVSS behavioural anomalies, and benign multi-port Smart TV/printer hard negatives—was split 80/20 (`N_train = 9,600`, `N_test = 2,400`).
 
-### 6.6.1 Classification Performance (24-Tree Random Forest)
-On the held-out test set (`N = 1,000`), the exported 24-tree Random Forest (`max_depth = 6`, `min_samples_leaf = 4`, `class_weight = 'balanced'`) achieved **99.00% Test Accuracy** and **98.87% Macro F1-Score**. Table 6.7 shows the per-class precision, recall, and F1-score.
+### 6.6.1 Classification Performance (32-Tree Random Forest v2.0)
+On the held-out test set (`N = 2,400`), the exported 32-tree Random Forest (`max_depth = 8`, `min_samples_leaf = 3`, `max_features = 'sqrt'`, `class_weight = 'balanced'`) achieved **99.08% Test Accuracy** and **98.97% Macro F1-Score** (with **99.00% 5-Fold Cross-Validation Macro-F1**). Table 6.7 shows the per-class precision, recall, and F1-score.
 
-**Table 6.7: Per-Class Classification Report of the On-Device 24-Tree Random Forest (`N_test = 1,000`)**
+**Table 6.7: Per-Class Classification Report of the On-Device 32-Tree Random Forest v2.0 (`N_test = 2,400`)**
 
 | Risk Class | Precision | Recall | F1-Score | Support |
 | :--- | :---: | :---: | :---: | :---: |
-| `normal` | 1.00 | 1.00 | 1.00 | 350 |
-| `low` | 1.00 | 0.95 | 0.97 | 200 |
-| `suspicious` | 0.96 | 1.00 | 0.98 | 250 |
-| `critical` | 1.00 | 1.00 | 1.00 | 200 |
-| **Overall Accuracy / Macro Avg** | **0.99** | **0.99** | **0.99** | **1,000** |
+| `normal` | 1.00 | 1.00 | 1.00 | 780 |
+| `low` | 0.99 | 0.96 | 0.98 | 480 |
+| `suspicious` | 0.97 | 0.99 | 0.98 | 600 |
+| `critical` | 1.00 | 1.00 | 1.00 | 540 |
+| **Overall Accuracy / Macro Avg** | **0.99** | **0.99** | **0.99** | **2,400** |
 
-*(Insert Figure 6.1: `fyp_ai_evaluation_charts.png` — On-Device Random Forest Confusion Matrix and Top 10 Behavioral Feature Importances.)*
+*(Insert Figure 6.1: `fyp_ai_evaluation_charts_v2.png` — On-Device Random Forest v2.0 Confusion Matrix and Top 12 Behavioral Feature Importances.)*
 
-As shown in Figure 6.1, both `normal` and `critical` classes achieved 1.00 precision and 1.00 recall, meaning zero compromised high-risk devices (such as Mirai-exposed cameras or open LAN databases) were missed and zero clean consumer devices produced critical false alarms. The top behavioural predictors—led by maximum CVSS severity, unencrypted port count, insecure port ratio, and Telnet/database flags—confirm that the model relies on genuine security-relevant indicators rather than noise.
+As shown in Figure 6.1, both `normal` (`n = 780`) and `critical` (`n = 540`) classes achieved 1.00 precision and 1.00 recall, meaning zero compromised high-risk devices (including single-port Mirai `:2323` and exposed LAN Redis `:6379` hosts even at `CVSS = 0`) were missed and zero benign multi-port Smart TVs or mobile phones produced critical false alarms (verified across a 7-scenario edge-case stress test with 7/7 passes).
 
 ### 6.6.2 Four-Model Ablation Benchmark
 To justify selecting a compact pure-JSON Random Forest over simpler linear models or heavier boosting models, four candidate classifiers were evaluated under identical 5-Fold Stratified Cross-Validation, holdout testing, serialised footprint measurement, and per-device inference latency measurement.
 
-**Table 6.8: Four-Model Ablation Benchmark Comparison**
+**Table 6.8: Four-Model Ablation Benchmark Comparison (`N = 12,000`)**
 
 | Model | 5-Fold CV F1 | Test Accuracy | Test Macro-F1 | Footprint (KB) | Latency (ms/device) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression | 0.9944 | 0.9980 | 0.9978 | 2.1 | 0.0012 |
-| Decision Tree (`max_depth=6`) | 0.9949 | 0.9900 | 0.9887 | 2.4 | 0.0006 |
-| **Random Forest (24 trees, Proposed)** | **0.9938** | **0.9900** | **0.9887** | **7.3** | **0.0033** |
-| HistGradientBoosting | 0.9980 | 0.9960 | 0.9955 | 860.5 | 0.0372 |
+| Logistic Regression | 0.9910 | 0.9929 | 0.9920 | 2.1 | 0.0024 |
+| Decision Tree (`max_depth=8`) | 0.9778 | 0.9779 | 0.9754 | 3.7 | 0.0004 |
+| **Random Forest v2.0 (32 trees, Proposed)** | **0.9900** | **0.9908** | **0.9897** | **25.2** | **0.0081** |
+| HistGradientBoosting | 0.9964 | 0.9975 | 0.9972 | 1246.4 | 0.0444 |
 
-*(Insert Figure 6.2: `fyp_model_benchmark.png` — 4-Model Classification Quality and On-Device Storage Footprint Comparison.)*
+*(Insert Figure 6.2: `fyp_model_benchmark_v2.png` — 4-Model Classification Quality and On-Device Storage Footprint Comparison.)*
 
 Table 6.8 and Figure 6.2 demonstrate a clear engineering trade-off:
-- Compared with `HistGradientBoosting` (`860.5 KB`), our proposed 24-tree pure-JSON Random Forest stays within `0.68%` Macro-F1 (`98.87%` vs `99.55%`) while being **117× smaller (`7.3 KB`)** and **11× faster (`0.0033 ms/device`)**, requiring zero native C++/TFLite libraries.
-- Compared with a single Decision Tree or linear Logistic Regression, the 24-tree ensemble reduces single-split variance on non-linear multi-port combinations and directly supports our zero-overhead **Tree-Path Feature Attribution** so homeowners see plain-language explanations for every flagged device.
+- Compared with `HistGradientBoosting` (`1,246.4 KB`), our proposed 32-tree pure-JSON Random Forest v2.0 stays within `0.75%` Macro-F1 (`98.97%` vs `99.72%`) while being **49.5× smaller (`25.2 KB`)** and **5.5× faster (`0.0081 ms/device`)**, requiring zero native C++/TFLite libraries.
+- Compared with a single Decision Tree (`97.54%` Macro-F1) or linear Logistic Regression (which cannot capture non-linear port-by-category interactions without manual interaction terms), the 32-tree ensemble delivers higher non-linear robustness and directly powers our zero-overhead **Tree-Path Feature Attribution** so homeowners see plain-language explanations for every flagged device.
 
 ---
 

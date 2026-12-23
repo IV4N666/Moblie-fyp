@@ -3,7 +3,7 @@
 > **MMU FCI Final Year Project (`FYP01-CS-T2610-885`)** — *IoT Security Audit Tool for Home Wi-Fi Network*  
 > **Author:** Ivan Liew Xin Yu (`251UC250J1`) • **Supervisor:** Mr. Khairil Bin Anuar • **Programme:** B.C.S. (Hons) Cybersecurity
 
-A standalone, **100% offline**, zero-root Android mobile application built with **Flutter, Dart, and native Android Kotlin** that discovers all connected devices on your home Wi-Fi (including `/24` routers and `/22` mesh networks), calculates a transparent **0–100 Security Hygiene Score**, runs an **on-device 24-tree Explainable Random Forest AI** (`7.3 KB` pure JSON), checks your router for **HTTP plaintext admin & DNS hijacking**, monitors for **new stranger piggybacking devices**, and guides non-technical families through **bilingual (EN / 中文) step-by-step fixes**.
+A standalone, **100% offline**, zero-root Android mobile application built with **Flutter, Dart, and native Android Kotlin** that discovers all connected devices on your home Wi-Fi (including `/24` routers and `/22` mesh networks) with a **5-stage time-weighted `%` progress bar & live ETA**, calculates a transparent **0–100 Security Hygiene Score**, runs an **on-device 32-tree Explainable Random Forest AI v2.0** (`25.2 KB` pure JSON, `99.08%` Accuracy), checks your router for **HTTP plaintext admin & IPv4/IPv6 DNS hijacking**, monitors for **new stranger piggybacking & MAC spoofing**, and guides non-technical families through **bilingual (EN / 中文) step-by-step fixes**.
 
 ---
 
@@ -26,28 +26,28 @@ A standalone, **100% offline**, zero-root Android mobile application built with 
 | :--- | :--- | :--- |
 | **Platform & Deployment** | Python 3 + Tkinter desktop `.exe` (requires Windows/PC, Npcap & Admin rights) | Standalone **zero-root Android mobile app** (Flutter 3.22 + native Kotlin APK) |
 | **Host Discovery Engine** | Scapy raw ARP broadcast on fixed `/24` subnet | Native `ConnectivityManager` (`/24` & `/22` mesh CIDR), `MulticastLock`, `NsdManager`, paced in-process `IPPROTO_ICMP` + UDP `:33434`, 2-wave IoT broadcasts (mDNS, SSDP, NetBIOS, Xiaomi miIO, WS-Discovery, TP-Link/Tuya/WiZ/CoAP) & **Kernel L2 ARP Oracle** for firewalled/silent hosts |
-| **Radio & Gateway Checks** | Basic IP/MAC list only | Live **2.4 / 5 / 6 GHz band + link speed + RSSI** telemetry + **Gateway HTTPS Admin & RFC 2606 `.invalid` DNS Hijack Self-Check** |
-| **AI Anomaly Detection** | Planned for FYP 2 (Section 5.2.2) | **24-tree On-Device Random Forest** (`7.3 KB` pure JSON, 99.00% Accuracy, 98.87% Macro-F1) with **rule-floor safeguard** & **Tree-Path Explainable AI risk drivers** + beginner next-step advice |
-| **Continuous Protection** | One-shot manual scan only | **Anti-Piggybacking Baseline Diff** (`NEW` stranger badges + 1-tap Trust All) + **Visual Checkup Summary Page** + native Android **`JobScheduler` Background Watchdog** notifications |
-| **User Experience** | Single technical English Tkinter UI | **Dual-Mode (Family vs. Expert)** + **Bilingual (EN / 中文)** + 3-step beginner welcome guide + interactive checkable fix steps + live single-device Re-Check |
-| **Reports & Compliance** | Plain Text & HTML | **HTML, Markdown, CSV (RFC 4180) & JSON** + bilingual `PRIVACY_POLICY.md`, first-launch consent dialog, **RFC 1918 Private-LAN target guard**, and Android 13+ `NEARBY_WIFI_DEVICES` |
-| **CI/CD & Verification** | 8 manual Python checks | Automated **GitHub Actions CI**: `flutter analyze` gate + automated unit & widget regression suite + Release APK + **SHA-256 checksum** |
+| **Radio & Gateway Checks** | Basic IP/MAC list only | Live **2.4 / 5 / 6 GHz band + link speed + RSSI** telemetry + **Gateway HTTPS Admin & RFC 2606 `.invalid` IPv4/IPv6 DNS Hijack Self-Check** |
+| **AI Anomaly Detection** | Planned for FYP 2 (Section 5.2.2) | **32-tree On-Device Random Forest v2.0** (`25.2 KB` pure JSON, `N = 12,000`, **99.08% Accuracy**, **98.97% Macro-F1**) with **rule-floor + high-confidence ML elevation** & **Tree-Path Explainable AI risk drivers** + beginner next-step advice |
+| **Continuous Protection** | One-shot manual scan only | **Anti-Piggybacking & MAC-Spoof Baseline Diff** (`NEW` stranger persistence + 1-tap Trust All) + **Visual Checkup Summary Page** + native Android **`JobScheduler` Home-Subnet Watchdog** notifications |
+| **User Experience** | Single technical English Tkinter UI | **Dual-Mode (Family vs. Expert)** + **Bilingual (EN / 中文)** + **5-stage weighted `%` progress bar & live ETA** + **14 smart large-network filters & port/MAC search** + interactive checkable fix steps + live Re-Check |
+| **Reports & Compliance** | Plain Text & HTML | **HTML, Markdown, CSV (RFC 4180 + formula-injection hardened) & JSON** + bilingual `PRIVACY_POLICY.md`, first-launch consent, **post-DNS RFC 1918 Private-LAN target guard**, `allowBackup="false"`, and Android 13+ `NEARBY_WIFI_DEVICES` |
+| **CI/CD & Verification** | 8 manual Python checks | Automated **GitHub Actions CI**: `flutter analyze` gate + automated unit, cross-audit & widget regression suite + Release APK + **Play Store `.aab` App Bundle** + **SHA-256 checksum** |
 
 ---
 
-## 🤖 On-Device Explainable AI Benchmark (Google Colab)
+## 🤖 On-Device Explainable AI v2.0 Benchmark (Google Colab)
 
-Trained in [ml/train_local_ai_colab.ipynb](ml/train_local_ai_colab.ipynb) across 18 behavioural features (`N = 5,000`, 80/20 split) and exported as [assets/models/iot_ai_forest.json](assets/models/iot_ai_forest.json):
+Trained in [ml/train_local_ai_colab.ipynb](ml/train_local_ai_colab.ipynb) across 18 behavioural features (`N = 12,000`, 80/20 split, including single-port Mirai/Redis zero-CVSS anomalies and benign multi-port Smart TV/printer hard negatives) and exported as [assets/models/iot_ai_forest.json](assets/models/iot_ai_forest.json):
 
 | Model | 5-Fold CV F1 | Test Accuracy | Test Macro-F1 | Footprint (KB) | Latency (ms/device) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression | 0.9944 | 0.9980 | 0.9978 | 2.1 | 0.0012 |
-| Decision Tree (`max_depth=6`) | 0.9949 | 0.9900 | 0.9887 | 2.4 | 0.0006 |
-| **Random Forest (24 trees, Ours)** | **0.9938** | **0.9900** | **0.9887** | **7.3** | **0.0033** |
-| HistGradientBoosting | 0.9980 | 0.9960 | 0.9955 | 860.5 | 0.0372 |
+| Logistic Regression | 0.9910 | 0.9929 | 0.9920 | 2.1 | 0.0024 |
+| Decision Tree (`max_depth=8`) | 0.9778 | 0.9779 | 0.9754 | 3.7 | 0.0004 |
+| **Random Forest v2.0 (32 trees, Ours)** | **0.9900** | **0.9908** | **0.9897** | **25.2** | **0.0081** |
+| HistGradientBoosting | 0.9964 | 0.9975 | 0.9972 | 1246.4 | 0.0444 |
 
-- **117× smaller** (`7.3 KB` vs `860.5 KB`) and **11× faster** than HistGradientBoosting, with **zero native `.so`/TFLite dependencies** and **zero cloud API keys**.
-- Blends deterministically via `max(ruleScore, 0.65 * ruleScore + 0.35 * mlScore)` so critical rules (e.g., Telnet on a camera) are never diluted downward.
+- **49.5× smaller** (`25.2 KB` vs `1,246.4 KB`) and **5.5× faster** than HistGradientBoosting, with **zero native `.so`/TFLite dependencies**, **zero cloud API keys**, and **7/7 PASS** on the real-world edge-case stress test.
+- Blends deterministically with a rule-floor + high-confidence ML elevation safeguard so critical rules (e.g., Telnet on a camera) are never diluted downward while zero-CVSS single-port behavioral anomalies are still elevated.
 
 ---
 
@@ -82,7 +82,7 @@ Moblie-fyp/
 │       ├── MainActivity.kt                       # MulticastLock, TRANSPORT_WIFI, NsdManager, ICMP/UDP & L2 ARP Oracle
 │       └── WifiWatchdogJobService.kt             # Native Android JobScheduler background anti-piggybacking alerts
 ├── assets/models/
-│   └── iot_ai_forest.json                        # 7.3 KB 24-tree pure-JSON Random Forest trained in Colab
+│   └── iot_ai_forest.json                        # 25.2 KB 32-tree pure-JSON Random Forest v2.0 trained in Colab
 ├── ml/
 │   └── train_local_ai_colab.ipynb                # Google Colab trainer, 4-model benchmark & 300 DPI thesis charts
 ├── lib/

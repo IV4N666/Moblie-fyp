@@ -72,8 +72,8 @@ Because the application is designed to run completely offline with zero external
 Four local storage structures support the application:
 1. **User Settings (`guardian_settings.json`):** Stores operation mode (`normal` or `expert`), UI language (`isChinese`), first-launch authorised network consent (`hasAcceptedTerms`), background watchdog toggle (`watchdogEnabled`), and custom port scan timeouts.
 2. **Audit History & Anti-Piggybacking Baseline (`guardian_history.json`):** Stores past audit records (timestamp, overall score, device counts, SSID), custom device aliases, trusted whitelist flags, completed remediation checklist steps, and the known-device snapshot map (`ip -> {hostname, vendor, openPorts, trusted, lastSeen}`).
-3. **On-Device AI Model Asset (`assets/models/iot_ai_forest.json`):** A read-only 7.3 KB bundled asset storing 24 serialised decision trees in compact integer/float arrays: internal split nodes as `[featureIndex, threshold, leftChild, rightChild]` and leaf nodes as `[-1, p0, p1, p2, p3]` (class probabilities scaled in permille `0..1000`).
-4. **Native Watchdog Baseline (`SharedPreferences: wifi_guardian_watchdog`):** Stores the `known_ips` string set and `is_zh` flag on Android so `WifiWatchdogJobService` can compare newly discovered hosts in the background without starting the Flutter Dart VM.
+3. **On-Device AI Model Asset (`assets/models/iot_ai_forest.json`):** A read-only 25.2 KB bundled asset storing 32 serialised decision trees (`max_depth = 8`) in compact integer/float arrays: internal split nodes as `[featureIndex, threshold, leftChild, rightChild]` and leaf nodes as `[-1, p0, p1, p2, p3]` (class probabilities scaled in permille `0..1000`).
+4. **Native Watchdog Baseline (`SharedPreferences: wifi_guardian_watchdog`):** Stores the `known_ips` string set, `home_subnet` prefix, and `is_zh` flag on Android so `WifiWatchdogJobService` can compare newly discovered hosts on the user's home Wi-Fi in the background without starting the Flutter Dart VM or sweeping foreign public networks.
 
 ### 5.4.2 Local Collections and Flat-File Mapping
 Table 5.2 summarises the local files and their roles.
@@ -84,7 +84,7 @@ Table 5.2 summarises the local files and their roles.
 | :--- | :--- | :--- | :--- |
 | `guardian_settings.json` | JSON | App sandbox | Persists Family/Expert mode, language, consent gate, watchdog state |
 | `guardian_history.json` | JSON | App sandbox | Persists audit trends, device aliases, trust whitelist, baseline diff |
-| `assets/models/iot_ai_forest.json` | JSON (7.3 KB) | Bundled asset | 24-tree Random Forest weights for 100% offline anomaly inference |
+| `assets/models/iot_ai_forest.json` | JSON (25.2 KB) | Bundled asset | 32-tree Random Forest v2.0 weights for 100% offline anomaly inference |
 | `wifi_guardian_watchdog` | Android SharedPrefs | Native Android | Stores known household IPs for background `JobScheduler` alerts |
 
 ### 5.4.3 Data Synchronisation Triggers
@@ -99,7 +99,7 @@ No external database server (such as MySQL or PostgreSQL) is required on the pho
 
 ### 5.5.1 Zero-Root Multi-Protocol Device Discovery (`MainActivity.kt`, `ScannerService`, `LanIdentityService`)
 On modern Android (Android 10–15), direct access to `/proc/net/arp` and raw Layer 2 sockets is restricted by SELinux for non-root apps. To achieve reliable discovery across both standard `/24` home routers and `/22` mesh Wi-Fi systems (such as TP-Link Deco or Eero), a staged non-root pipeline was implemented:
-1. **Wi-Fi Link Binding & Radio Telemetry:** `MainActivity.kt` acquires a `WifiManager.MulticastLock`, binds process sockets to `TRANSPORT_WIFI` (preventing cellular/VPN routing leakage), extracts the exact CIDR prefix length, gateway IP, DNS servers, Wi-Fi frequency (`2.4 / 5 / 6 GHz`), link speed (`Mbps`), and signal strength (`dBm`), and starts `NsdManager` browsing across 12 smart-home service types (`_googlecast._tcp.`, `_airplay._tcp.`, `_hap._tcp.`, `_matter._tcp.`, `_shelly._tcp.`, etc.).
+1. **Wi-Fi Link Binding & Radio Telemetry:** `MainActivity.kt` acquires a `WifiManager.MulticastLock`, binds process sockets to `TRANSPORT_WIFI` while excluding `TRANSPORT_VPN` (preventing cellular/VPN routing leakage), extracts the exact CIDR prefix length, gateway IP, DNS servers, Wi-Fi frequency (`2.4 / 5 / 6 GHz`), link speed (`Mbps`), and signal strength (`dBm`), and starts `NsdManager` browsing across 8 high-yield smart-home service types (kept safely under AOSP `NsdService`'s 10-listener hard cap with serialized service resolution).
 2. **In-Process ICMP + UDP High-Port Sweep:** A 72-thread Kotlin pool sends unprivileged `SOCK_DGRAM IPPROTO_ICMP` echo packets paced at 4 ms intervals (preventing router DTIM broadcast drops) alongside connected UDP probes to port `33434` (catching smartphones that drop ICMP but reply with `PortUnreachableException`).
 3. **Two-Wave Passive & Broadcast IoT Discovery:** `LanIdentityService` sends non-intrusive LAN multicast/broadcast probes for mDNS (`224.0.0.251:5353`), SSDP/UPnP (`239.255.255.250:1900`), NetBIOS (`:137`), Xiaomi miIO (`:54321`), WS-Discovery (`:3702` for Windows PCs and ONVIF cameras), TP-Link Kasa XOR (`:9999`), Tapo (`:20002`), Tuya (`:6666/:6667`), WiZ (`:38899`), and CoAP (`:5683`).
 4. **Kernel Layer 2 ARP Oracle (Stealth Host Detection):** For unresponsive IPs (such as Windows laptops with Public Firewall profiles or sleeping mobile devices), `probeL2ArpOracle()` attempts a bounded TCP connect to port `445`. When a host is truly offline, the Linux kernel fails ARP resolution and throws `NoRouteToHostException` (`EHOSTUNREACH`); when a host answers Layer 2 ARP but silently drops TCP SYN packets, the socket hits `SocketTimeoutException`. A Proxy-ARP sanity guard disables stealth flags if an entire unallocated range times out.
@@ -142,11 +142,11 @@ Retaining the transparent scoring philosophy from FYP 1, each device starts at 1
 ### 5.5.3 On-Device Explainable Random Forest AI (`LocalAiForest` & `AnomalyDetectionService`)
 To implement the machine learning anomaly detection planned in FYP 1 Section 5.2.2 without cloud dependencies, `LocalAiForest` extracts an 18-feature behavioural vector for each device (device category index, open port count, insecure port count, insecure ratio, binary flags for Telnet, legacy cleartext, HTTP, HTTPS/SSH, RTSP camera streams, MQTT/CoAP, UPnP, SMB/RDP, databases, printer/media ports, banner leakage, maximum CVSS score, capped RTT, and trust status).
 
-At runtime, `LocalAiForest.predict()` evaluates the 24 bundled decision trees in pure Dart and blends the ML score with deterministic behavioural rules using a **rule-floor safeguard**:
+At runtime, `LocalAiForest.predict()` evaluates the 32 bundled decision trees in pure Dart and blends the ML score with deterministic behavioural rules using a **rule-floor + high-confidence ML elevation safeguard**:
 
-$$\text{finalAnomalyScore} = \max\bigl(\text{ruleScore},\; 0.65 \times \text{ruleScore} + 0.35 \times \text{mlScore}\bigr)$$
+$$\text{finalAnomalyScore} = \max\bigl(\text{ruleScore},\; 0.65 \times \text{ruleScore} + 0.35 \times \text{mlScore},\; \mathbb{I}(\text{conf} \ge 0.55)\cdot 0.85\,\text{mlScore}\bigr)$$
 
-This safeguard ensures that a known critical rule (such as a camera exposing Telnet) can never be diluted downward by a statistical model, while the Random Forest can still elevate subtle multi-port outliers. During tree traversal, the engine also records which risk-triggering feature splits led to anomalous leaf nodes, computing normalized **Tree-Path Feature Attribution** (`topDrivers`) to show users plain-language reasons (e.g., *"Telnet backdoor port (23/2323)"*, *"High vulnerability score (CVSS 9.8)"*).
+This safeguard ensures that a known critical rule (such as a camera exposing Telnet) can never be diluted downward by a statistical model, while high-confidence Random Forest predictions (such as a single-port zero-CVSS behavioural anomaly) can still independently cross the alert threshold. During tree traversal, the engine also records which risk-triggering feature splits led to anomalous leaf nodes, computing normalized **Tree-Path Feature Attribution** (`topDrivers`) to show users plain-language reasons (e.g., *"Telnet backdoor port (23/2323)"*, *"High vulnerability score (CVSS 9.8)"*).
 
 **Pseudocode — Offline Random Forest Inference & Tree-Path XAI:**
 ```text

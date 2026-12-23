@@ -11,7 +11,7 @@
 
 *Wi-Fi Security Guardian* is a standalone, privacy-first Android mobile application that helps everyday homeowners audit their home Wi-Fi networks and connected Internet of Things (IoT) devices without needing a computer, technical training, or cloud subscriptions. Modern households commonly connect 10 to 30 smart devices—such as IP cameras, smart TVs, routers, plugs, and smartphones—yet most consumers have no simple way to tell whether a device is exposing risky ports, running unencrypted management panels, or allowing unknown strangers onto the Wi-Fi.
 
-Unlike enterprise tools such as Nmap and Wireshark, *Wi-Fi Security Guardian* runs completely offline on a standard Android phone with zero root access. It combines multi-protocol local discovery, deterministic 0–100 security scoring, guided bilingual (English and Chinese) remediation checklists, a gateway HTTPS and DNS hijack self-check, a scheduled background anti-piggybacking watchdog, and a compact 7.3 KB on-device Random Forest anomaly detector (99.00% test accuracy, 98.87% Macro-F1). The product adopts a freemium consumer model (free core checkup with a low-cost Pro upgrade for continuous monitoring and multi-home reporting) and an optional B2B licensing channel for Malaysian Internet Service Providers (ISPs) and smart-home retailers.
+Unlike enterprise tools such as Nmap and Wireshark, *Wi-Fi Security Guardian* runs completely offline on a standard Android phone with zero root access. It combines multi-protocol local discovery, deterministic 0–100 security scoring, guided bilingual (English and Chinese) remediation checklists, a gateway HTTPS and DNS hijack self-check, a scheduled background anti-piggybacking watchdog, and a compact 25.2 KB on-device 32-tree Random Forest v2.0 anomaly detector (99.08% test accuracy, 98.97% Macro-F1). The product adopts a freemium consumer model (free core checkup with a low-cost Pro upgrade for continuous monitoring and multi-home reporting) and an optional B2B licensing channel for Malaysian Internet Service Providers (ISPs) and smart-home retailers.
 
 ---
 
@@ -32,7 +32,7 @@ Table A.1 compares *Wi-Fi Security Guardian* with current market alternatives.
 | **Fing** | Mobile LAN scanner | Freemium (Subscription ~RM 15–30/mo) | Large vendor database, polished UI | Requires user account & cloud telemetry; key security alerts locked behind recurring paywall |
 | **Bitdefender Home Scanner / Avast Wi-Fi Inspector** | Antivirus add-on | Bundled / Subscription | Brand recognition, basic router checks | Desktop-centric or tied to heavy antivirus suites; limited explainable AI or bilingual guidance |
 | **Nmap / Wireshark** | Enterprise CLI / DPI | Free (Open Source) | Deep technical depth | Steep learning curve; not built for mobile or non-technical families; aggressive probes can crash IoT devices |
-| **Wi-Fi Security Guardian (Ours)** | Standalone mobile audit app | Free core + affordable one-time/low-cost Pro | 100% offline privacy, zero root, 7.3 KB explainable on-device AI, bilingual Family & Expert modes, background watchdog | New market entrant requiring brand trust and Play Store visibility |
+| **Wi-Fi Security Guardian (Ours)** | Standalone mobile audit app | Free core + affordable one-time/low-cost Pro | 100% offline privacy, zero root, 25.2 KB explainable on-device AI v2.0, bilingual Family & Expert modes, background watchdog | New market entrant requiring brand trust and Play Store visibility |
 
 ---
 
@@ -51,7 +51,7 @@ Consumer smart-home adoption has outpaced home cybersecurity awareness. Homeowne
 *Wi-Fi Security Guardian* is the only standalone home Wi-Fi security mobile app that combines **zero-cloud privacy**, **plain-language bilingual family guidance**, and **on-device Explainable AI** in a single lightweight package:
 - **100% Local & Private:** No account sign-up, no cloud upload of home IPs/SSIDs, and zero recurring cloud API cost.
 - **Dual-Mode Design:** One tap switches between **Family Mode** (0–100 score gauge, visual checkup summary, step-by-step fix checklists) and **Expert Mode** (subnet data grid, port/banner grabber, ping jitter, ML feature telemetry).
-- **Explainable On-Device AI:** A 7.3 KB pure-JSON 24-tree Random Forest flags abnormal device behaviour in milliseconds and explains *why* in plain language via Tree-Path Feature Attribution.
+- **Explainable On-Device AI:** A 25.2 KB pure-JSON 32-tree Random Forest v2.0 flags abnormal device behaviour in milliseconds and explains *why* in plain language via Tree-Path Feature Attribution.
 - **Continuous Home Guard:** Anti-piggybacking baseline diffs (`NEW` stranger badges), Gateway HTTPS & DNS hijack checks, and native Android background watchdog notifications.
 
 ---
