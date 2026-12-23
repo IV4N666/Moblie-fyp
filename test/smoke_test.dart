@@ -407,11 +407,11 @@ void main() {
     expect(NetworkInfoService.isAllowedLocalTarget('8.8.8.8'), isFalse);
     expect(NetworkInfoService.isAllowedLocalTarget('google.com'), isFalse);
 
-    // Standalone On-Device Random Forest AI model (loads assets/models/iot_ai_forest.json)
+    // Standalone On-Device Random Forest AI model v2.0 (loads assets/models/iot_ai_forest.json)
     final modelJson = File('assets/models/iot_ai_forest.json').readAsStringSync();
     LocalAiForest.loadFromJsonString(modelJson);
     expect(LocalAiForest.isLoaded, isTrue);
-    expect(LocalAiForest.treeCount, 24);
+    expect(LocalAiForest.treeCount, 32);
 
     final demoDevices = ScannerService.getDemoDevices('192.168.1');
     final phone = demoDevices.firstWhere((d) => d.category == DeviceCategory.phoneOrTablet);
@@ -645,7 +645,35 @@ void main() {
     expect(camReport.detectedCameras.first.ip, '192.168.0.60');
     expect(camReport.detectedCameras.first.port, 554);
 
-    // 8. Anomaly detector flags Redis-exposed PC via baseline + on-device ML blend
+    // 8. Anomaly detector + v2.0 AI catches single-port Mirai / Redis (even at CVSS=0) without false-flagging benign Smart TV
+    const benignTv = DiscoveredDevice(
+      ip: '192.168.0.59',
+      hostname: 'Living-Room-TV',
+      category: DeviceCategory.entertainment,
+      isTrusted: true,
+      openPorts: [
+        PortInfo(port: 7000, serviceName: 'AirPlay', isSecure: true, description: 'AirPlay'),
+        PortInfo(port: 8008, serviceName: 'Google Cast', isSecure: true, description: 'Cast'),
+      ],
+      vulnerabilities: [],
+    );
+    final tvPred = LocalAiForest.predict(benignTv)!;
+    expect(tvPred.severity, AnomalySeverity.normal);
+    expect(tvPred.anomalyScore, lessThan(0.15));
+
+    const singlePortMirai = DiscoveredDevice(
+      ip: '192.168.0.68',
+      hostname: 'Smart-Bulb',
+      category: DeviceCategory.iotDevice,
+      openPorts: [
+        PortInfo(port: 2323, serviceName: 'IoT Telnet', isSecure: false, description: 'Mirai Telnet'),
+      ],
+      vulnerabilities: [],
+    );
+    final miraiPred = LocalAiForest.predict(singlePortMirai)!;
+    expect(miraiPred.severity, AnomalySeverity.critical);
+    expect(miraiPred.anomalyScore, greaterThanOrEqualTo(0.70));
+
     const redisPc = DiscoveredDevice(
       ip: '192.168.0.70',
       hostname: 'Office-PC',
@@ -655,6 +683,9 @@ void main() {
       ],
       vulnerabilities: [],
     );
+    final redisPred = LocalAiForest.predict(redisPc)!;
+    expect(redisPred.severity, AnomalySeverity.critical);
+    expect(redisPred.anomalyScore, greaterThanOrEqualTo(0.65));
     final pcAnomaly = AnomalyDetectionService.analyzeNetwork(const [redisPc]).first;
     expect(pcAnomaly.isAnomalous, isTrue);
 
