@@ -69,11 +69,14 @@ class AndroidLanBridge {
     if (!Platform.isAndroid || ips.isEmpty) return const {};
     try {
       final waves = (ips.length / 72).ceil().clamp(1, 32);
-      final waitMs = waves * timeoutMs + ips.length * 5 + 3500;
+      final waitMs = waves * (timeoutMs + 180) + ips.length * 5 + 3500;
       final res = await _channel.invokeMethod<Map<Object?, Object?>>(
         'fastIcmpAndUdpSweep',
         {'ips': ips, 'timeoutMs': timeoutMs},
-      ).timeout(Duration(milliseconds: waitMs));
+      ).timeout(Duration(milliseconds: waitMs), onTimeout: () {
+        cancelLanScan();
+        return null;
+      });
       if (res == null) return const {};
       return res.map(
         (k, v) => MapEntry(k.toString(), (v is num) ? v.toInt() : 5),
@@ -99,7 +102,10 @@ class AndroidLanBridge {
       final res = await _channel.invokeMethod<Map<Object?, Object?>>(
         'arpStealthSweep',
         {'ips': ips, 'timeoutMs': timeoutMs},
-      ).timeout(Duration(milliseconds: waitMs));
+      ).timeout(Duration(milliseconds: waitMs), onTimeout: () {
+        cancelLanScan();
+        return null;
+      });
       if (res == null) {
         return (direct: const <String, int>{}, stealth: const <String, int>{});
       }
@@ -129,7 +135,7 @@ class AndroidLanBridge {
     String homeSubnet = '',
     bool isZh = false,
   }) async {
-    if (!Platform.isAndroid) return enabled;
+    if (!Platform.isAndroid) return false;
     try {
       final res = await _channel.invokeMethod<bool>('setWatchdogEnabled', {
         'enabled': enabled,

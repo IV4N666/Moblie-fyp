@@ -30,22 +30,34 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.Executors
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : FlutterActivity() {
     private var multicastLock: WifiManager.MulticastLock? = null
-    private val probePool = Executors.newFixedThreadPool(72)
+    private val probePool = ThreadPoolExecutor(
+        72,
+        72,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue()
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
     @Volatile private var scanCancelled = false
     @Volatile private var destroyed = false
     private val scanSession = AtomicLong(0L)
 
     private val nsdHosts = ConcurrentHashMap<String, String>()
-    private val activeNsdListeners = mutableListOf<NsdManager.DiscoveryListener>()
+    private val activeNsdListeners = CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
     private val nsdResolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
+    private val nsdQueuedKeys = ConcurrentHashMap.newKeySet<String>()
     private val nsdResolving = AtomicBoolean(false)
 
     // Kept <= 8 to stay safely under AOSP NsdService's 10-listener hard cap
@@ -120,7 +132,7 @@ class MainActivity : FlutterActivity() {
                                 try {
                                     futures.add(probePool.submit {
                                         if (scanCancelled || destroyed || scanSession.get() != sid) return@submit
-                                        val rtt = probeIcmpOrUdpUnreachable(ip, timeoutMs)
+                                        val rtt = probeIcmpOrUdpUnreachable(ip, timeoutMs, sid)
                                         if (rtt >= 0) {
                                             alive[ip] = rtt
                                         }
@@ -224,10 +236,18 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
         return try {
-            cm.allNetworks.firstOrNull { net ->
-                val caps = cm.getNetworkCapabilities(net)
-                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
-                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            fun isDirectWifi(net: Network?): Boolean {
+                if (net == null) return false
+                val caps = cm.getNetworkCapabilities(net) ?: return false
+                return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && isDirectWifi(cm.activeNetwork)) {
+                cm.activeNetwork
+            } else {
+                @Suppress("DEPRECATION")
+                cm.allNetworks.firstOrNull { isDirectWifi(it) }
             }
         } catch (_: Exception) {
             null
@@ -272,6 +292,13 @@ class MainActivity : FlutterActivity() {
             } catch (_: Exception) {}
 
             val dnsList = lp.dnsServers.mapNotNull { it.hostAddress }
+            val brand = (Build.MANUFACTURER ?: "").trim()
+            val model = (Build.MODEL ?: "").trim()
+            val deviceModel = when {
+                model.isEmpty() -> ""
+                brand.isEmpty() || model.lowercase().startsWith(brand.lowercase()) -> model
+                else -> "${brand.replaceFirstChar { it.uppercase() }} $model"
+            }
 
             mapOf(
                 "localIp" to (v4.address.hostAddress ?: ""),
@@ -280,7 +307,8 @@ class MainActivity : FlutterActivity() {
                 "frequencyMhz" to freqMhz,
                 "linkSpeedMbps" to linkSpeedMbps,
                 "rssiDbm" to rssiDbm,
-                "dnsServers" to dnsList
+                "dnsServers" to dnsList,
+                "deviceModel" to deviceModel
             )
         } catch (_: Exception) {
             null
@@ -291,16 +319,21 @@ class MainActivity : FlutterActivity() {
         stopNsdDiscovery()
         nsdHosts.clear()
         nsdResolveQueue.clear()
+        nsdQueuedKeys.clear()
         nsdResolving.set(false)
+        val sid = scanSession.get()
         val nsd = getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         for (svcType in nsdServiceTypes) {
             lateinit var listener: NsdManager.DiscoveryListener
             listener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) {}
                 override fun onServiceFound(service: NsdServiceInfo) {
-                    if (scanCancelled || destroyed) return
-                    nsdResolveQueue.offer(service)
-                    drainNsdResolveQueue(nsd)
+                    if (scanCancelled || destroyed || scanSession.get() != sid) return
+                    val key = "${service.serviceType}|${service.serviceName}"
+                    if (nsdQueuedKeys.size < 40 && nsdQueuedKeys.add(key)) {
+                        nsdResolveQueue.offer(service)
+                        drainNsdResolveQueue(nsd, sid)
+                    }
                 }
                 override fun onServiceLost(service: NsdServiceInfo) {}
                 override fun onDiscoveryStopped(serviceType: String) {}
@@ -310,14 +343,16 @@ class MainActivity : FlutterActivity() {
                 override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             }
             try {
-                nsd.discoverServices(svcType, NsdManager.PROTOCOL_DNS_SD, listener)
                 activeNsdListeners.add(listener)
-            } catch (_: Exception) {}
+                nsd.discoverServices(svcType, NsdManager.PROTOCOL_DNS_SD, listener)
+            } catch (_: Exception) {
+                activeNsdListeners.remove(listener)
+            }
         }
     }
 
-    private fun drainNsdResolveQueue(nsd: NsdManager) {
-        if (scanCancelled || destroyed) return
+    private fun drainNsdResolveQueue(nsd: NsdManager, sid: Long) {
+        if (scanCancelled || destroyed || scanSession.get() != sid) return
         if (!nsdResolving.compareAndSet(false, true)) return
         val next = nsdResolveQueue.poll()
         if (next == null) {
@@ -329,45 +364,48 @@ class MainActivity : FlutterActivity() {
             nsd.resolveService(next, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(si: NsdServiceInfo, code: Int) {
                     nsdResolving.set(false)
-                    drainNsdResolveQueue(nsd)
+                    if (scanSession.get() == sid) drainNsdResolveQueue(nsd, sid)
                 }
                 override fun onServiceResolved(resolved: NsdServiceInfo) {
-                    val v4Host = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        resolved.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
-                    } else {
-                        @Suppress("DEPRECATION")
-                        resolved.host?.hostAddress
-                    }
-                    val name = resolved.serviceName
-                    if (!v4Host.isNullOrEmpty() && !v4Host.contains(":")) {
-                        val prev = nsdHosts[v4Host]
-                        if (!name.isNullOrBlank() && prev.isNullOrBlank()) {
-                            nsdHosts[v4Host] = name
-                        } else if (prev == null) {
-                            nsdHosts[v4Host] = ""
+                    if (scanSession.get() == sid && !destroyed) {
+                        val v4Host = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            resolved.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
+                        } else {
+                            @Suppress("DEPRECATION")
+                            resolved.host?.hostAddress
+                        }
+                        val name = resolved.serviceName
+                        if (!v4Host.isNullOrEmpty() && !v4Host.contains(":")) {
+                            val prev = nsdHosts[v4Host]
+                            if (!name.isNullOrBlank() && prev.isNullOrBlank()) {
+                                nsdHosts[v4Host] = name
+                            } else if (prev == null) {
+                                nsdHosts[v4Host] = ""
+                            }
                         }
                     }
                     nsdResolving.set(false)
-                    drainNsdResolveQueue(nsd)
+                    if (scanSession.get() == sid) drainNsdResolveQueue(nsd, sid)
                 }
             })
         } catch (_: Exception) {
             nsdResolving.set(false)
-            drainNsdResolveQueue(nsd)
+            if (scanSession.get() == sid) drainNsdResolveQueue(nsd, sid)
         }
     }
 
     private fun stopNsdDiscovery() {
         nsdResolveQueue.clear()
+        nsdQueuedKeys.clear()
         val nsd = getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
-        for (l in activeNsdListeners.toList()) {
+        for (l in activeNsdListeners) {
             try { nsd.stopServiceDiscovery(l) } catch (_: Exception) {}
         }
         activeNsdListeners.clear()
     }
 
     /// In-process unprivileged IPPROTO_ICMP ping + connected UDP:33434 PortUnreachable check (0 child processes!)
-    private fun probeIcmpOrUdpUnreachable(ip: String, timeoutMs: Int): Int {
+    private fun probeIcmpOrUdpUnreachable(ip: String, timeoutMs: Int, sid: Long): Int {
         val addr = try { InetAddress.getByName(ip) } catch (_: Exception) { return -1 }
 
         // 1. Try unprivileged Linux/Android SOCK_DGRAM IPPROTO_ICMP socket
@@ -394,20 +432,22 @@ class MainActivity : FlutterActivity() {
             if (fd != null) try { Os.close(fd) } catch (_: Exception) {}
         }
 
+        if (scanCancelled || destroyed || scanSession.get() != sid) return -1
+
         // 2. Connected UDP high-port probe: catches Android/iOS phones returning ICMP Port Unreachable!
         var ds: DatagramSocket? = null
+        val udpStart = System.nanoTime()
         try {
             ds = DatagramSocket()
             ds.soTimeout = 180
             ds.connect(addr, 33434)
-            val start = System.nanoTime()
             val pkt = DatagramPacket(byteArrayOf(0), 1, addr, 33434)
             ds.send(pkt)
             val rx = DatagramPacket(ByteArray(16), 16)
             ds.receive(rx)
-            return ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
+            return ((System.nanoTime() - udpStart) / 1_000_000L).toInt().coerceAtLeast(1)
         } catch (_: PortUnreachableException) {
-            return 8
+            return ((System.nanoTime() - udpStart) / 1_000_000L).toInt().coerceAtLeast(1)
         } catch (_: Exception) {
         } finally {
             try { ds?.close() } catch (_: Exception) {}

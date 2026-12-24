@@ -52,7 +52,7 @@ class WifiWatchdogJobService : JobService() {
         currentCancelFlag = cancelFlag
         Thread {
             try {
-                runBackgroundCheck(cancelFlag)
+                runBackgroundCheck(params, cancelFlag)
             } catch (_: Exception) {
             } finally {
                 if (!cancelFlag.get()) {
@@ -79,7 +79,7 @@ class WifiWatchdogJobService : JobService() {
         return (a == 192 && b == 168) || a == 10 || (a == 172 && b in 16..31)
     }
 
-    private fun runBackgroundCheck(cancelFlag: AtomicBoolean) {
+    private fun runBackgroundCheck(params: JobParameters?, cancelFlag: AtomicBoolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val knownIps = prefs.getStringSet(KEY_KNOWN_IPS, emptySet()) ?: emptySet()
@@ -88,11 +88,21 @@ class WifiWatchdogJobService : JobService() {
         val isZh = prefs.getBoolean(KEY_IS_ZH, false)
 
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        val wifiNet = cm.allNetworks.firstOrNull { net ->
-            val caps = cm.getNetworkCapabilities(net)
-            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
-                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        } ?: return
+        fun isDirectWifi(net: Network?): Boolean {
+            if (net == null) return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+        val wifiNet = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isDirectWifi(params?.network) -> params!!.network!!
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && isDirectWifi(cm.activeNetwork) -> cm.activeNetwork!!
+            else -> {
+                @Suppress("DEPRECATION")
+                cm.allNetworks.firstOrNull { isDirectWifi(it) } ?: return
+            }
+        }
         val lp = cm.getLinkProperties(wifiNet) ?: return
         val v4 = lp.linkAddresses.firstOrNull {
             it.address is Inet4Address && !it.address.isLoopbackAddress
@@ -100,13 +110,15 @@ class WifiWatchdogJobService : JobService() {
         val localIp = v4.address.hostAddress ?: return
         if (!isPrivateRfc1918(localIp)) return
 
+        val effPrefix = v4.prefixLength.coerceIn(22, 30)
         val parts = localIp.split(".")
         if (parts.size != 4) return
-        val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
-        // Only sweep when connected to the saved home subnet (never foreign hotel/café Wi-Fi)
-        if (prefix != homeSubnet) return
+        val threeOctet = "${parts[0]}.${parts[1]}.${parts[2]}"
+        val cidrKey = computeCidrKey(localIp, effPrefix)
+        // Support both CIDR key ("192.168.68.0/22") and legacy 3-octet prefix ("192.168.0")
+        if (cidrKey != homeSubnet && threeOctet != homeSubnet) return
 
-        val hostIps = computeHostIps(localIp, v4.prefixLength)
+        val hostIps = computeHostIps(localIp, effPrefix)
         val pool = Executors.newFixedThreadPool(24)
         val foundNew = ConcurrentHashMap.newKeySet<String>()
         val futures = ArrayList<Future<*>>(hostIps.size)
@@ -120,6 +132,8 @@ class WifiWatchdogJobService : JobService() {
                         foundNew.add(ip)
                     }
                 })
+                // Gentle 4ms pacing prevents Wi-Fi DTIM broadcast drops during background sweep
+                try { Thread.sleep(4) } catch (_: Exception) {}
             }
             for (f in futures) {
                 if (cancelFlag.get()) {
@@ -145,15 +159,25 @@ class WifiWatchdogJobService : JobService() {
             } else {
                 "Unrecognized IP ($sample) detected on your home network. Tap to inspect or trust."
             }
-            postAlertNotification(title, body)
+            postAlertNotification(title, body, isZh)
         }
+    }
+
+    private fun computeCidrKey(localIp: String, prefixLength: Int): String {
+        val parts = localIp.split(".").mapNotNull { it.toIntOrNull() }
+        if (parts.size != 4) return ""
+        val ipInt = (parts[0] shl 24) or (parts[1] shl 16) or (parts[2] shl 8) or parts[3]
+        val effPrefix = prefixLength.coerceIn(22, 30)
+        val mask = (-1 shl (32 - effPrefix))
+        val net = ipInt and mask
+        return "${(net ushr 24) and 0xFF}.${(net ushr 16) and 0xFF}.${(net ushr 8) and 0xFF}.${net and 0xFF}/$effPrefix"
     }
 
     private fun computeHostIps(localIp: String, prefixLength: Int): List<String> {
         val parts = localIp.split(".").mapNotNull { it.toIntOrNull() }
         if (parts.size != 4) return emptyList()
         val ipInt = (parts[0] shl 24) or (parts[1] shl 16) or (parts[2] shl 8) or parts[3]
-        val effPrefix = prefixLength.coerceIn(24, 30)
+        val effPrefix = prefixLength.coerceIn(22, 30)
         val mask = (-1 shl (32 - effPrefix))
         val net = ipInt and mask
         val bcast = net or mask.inv()
@@ -211,7 +235,7 @@ class WifiWatchdogJobService : JobService() {
         }
     }
 
-    private fun postAlertNotification(title: String, body: String) {
+    private fun postAlertNotification(title: String, body: String, isZh: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 return
@@ -224,7 +248,7 @@ class WifiWatchdogJobService : JobService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Wi-Fi Security Alerts",
+                if (isZh) "家庭 Wi-Fi 安全提醒" else "Wi-Fi Security Alerts",
                 NotificationManager.IMPORTANCE_DEFAULT
             )
             nm.createNotificationChannel(channel)
@@ -240,11 +264,8 @@ class WifiWatchdogJobService : JobService() {
         }
         val pi = PendingIntent.getActivity(this, 0, launchIntent, piFlags)
 
-        val iconRes = if (applicationInfo.icon != 0) {
-            applicationInfo.icon
-        } else {
-            android.R.drawable.ic_dialog_info
-        }
+        // Use a monochrome system vector icon (full-color launcher icons render as white squares on Android 5-15)
+        val iconRes = android.R.drawable.ic_dialog_info
 
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

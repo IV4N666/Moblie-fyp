@@ -37,6 +37,7 @@ class SecurityScoringService {
     int sumDeviceScores = 0;
     int unknownUntrustedCount = 0;
     int criticalDevicesCount = 0;
+    int highDevicesCount = 0;
     final List<SecurityVulnerability> allIssues = [];
 
     for (final device in devices) {
@@ -49,6 +50,8 @@ class SecurityScoringService {
 
       if (device.vulnerabilities.any((v) => v.riskLevel == RiskLevel.critical)) {
         criticalDevicesCount++;
+      } else if (device.vulnerabilities.any((v) => v.riskLevel == RiskLevel.high)) {
+        highDevicesCount++;
       }
 
       for (final vuln in device.vulnerabilities) {
@@ -75,6 +78,14 @@ class SecurityScoringService {
     // Hygiene penalty for excessive unidentified & untrusted devices on primary Wi-Fi
     if (unknownUntrustedCount > 3) {
       networkScore -= 8;
+    }
+
+    // Prevent large-network mean dilution: a network with an active CRITICAL backdoor
+    // can never be rated GOOD/EXCELLENT (capped at 69/FAIR), nor EXCELLENT with HIGH risk (84).
+    if (criticalDevicesCount > 0 && networkScore > 69) {
+      networkScore = 69;
+    } else if (highDevicesCount > 0 && networkScore > 84) {
+      networkScore = 84;
     }
 
     final finalScore = networkScore.clamp(0, 100);

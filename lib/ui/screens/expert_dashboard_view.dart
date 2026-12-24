@@ -577,7 +577,13 @@ class ExpertDashboardView extends StatelessWidget {
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => AnomalyDetectionScreen(devices: devices),
+                    builder: (_) => AnomalyDetectionScreen(
+                      devices: devices,
+                      gatewayIp: networkContext?.gatewayIp,
+                      localIp: networkContext?.localIp,
+                      isDemoMode: isDemoMode,
+                      onDeviceUpdated: onDeviceUpdated,
+                    ),
                   ),
                 ),
               ),
@@ -750,6 +756,7 @@ class ExpertDashboardView extends StatelessWidget {
           builder: (_) => DeviceDetailScreen(
             device: dev,
             gatewayIp: networkContext?.gatewayIp,
+            localIp: networkContext?.localIp,
             isDemoMode: isDemoMode,
             onDeviceUpdated: onDeviceUpdated,
           ),

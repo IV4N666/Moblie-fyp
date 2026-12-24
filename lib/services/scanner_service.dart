@@ -66,12 +66,18 @@ class ScannerService {
     443, 445, 135, 6668, 7000, 8008, 8080, 554, 22, 7680,
   ];
 
-  // Full Stage-2 security & device-identification ports probed on confirmed-alive hosts
+  // Full Stage-2 TCP security & device-identification ports probed on confirmed-alive hosts
+  // (UDP-only 1900/5353/5683 are harvested directly from Phase-0 UDP replies instead of wasted TCP SYNs!)
   static const List<int> probePorts = [
-    21, 22, 23, 69, 80, 161, 443, 445, 554, 631, 1400, 1883, 1900, 2323,
-    3306, 3389, 5353, 5432, 5683, 5900, 6379, 6668, 7000, 8000, 8008, 8080,
-    8443, 8888, 9100, 27017, 37777, 62078,
+    21, 22, 23, 80, 443, 445, 554, 631, 1400, 1883, 1935, 2323,
+    3306, 3389, 5432, 5900, 6379, 6668, 7000, 8000, 8008, 8080,
+    8081, 8443, 8554, 8888, 9100, 27017, 37777, 62078,
   ];
+
+  // Benign encrypted or standard consumer media/printing/OS ports
+  static const Set<int> _safePorts = {
+    22, 443, 631, 1400, 7000, 7680, 8008, 8443, 62078,
+  };
 
   static const Map<int, String> portServiceNames = {
     21: 'FTP (Plaintext File Transfer)',
@@ -82,6 +88,7 @@ class ScannerService {
     69: 'TFTP (Trivial File Transfer)',
     80: 'HTTP (Unencrypted Web Interface)',
     110: 'POP3 (Mail Retrieval)',
+    135: 'MSRPC (Windows RPC Endpoint)',
     143: 'IMAP (Mail Service)',
     161: 'SNMP v1/v2 (Network Management)',
     443: 'HTTPS (Encrypted Web Interface)',
@@ -102,6 +109,7 @@ class ScannerService {
     6379: 'Redis (In-Memory Database)',
     6668: 'Tuya Smart Home LAN Protocol',
     7000: 'AirPlay (Media Streaming)',
+    7680: 'Windows Delivery Optimization',
     8000: 'Hikvision / HTTP Media',
     8008: 'Google Cast Service',
     8080: 'HTTP-Alt (Secondary Web Portal)',
@@ -140,6 +148,7 @@ class ScannerService {
     6379: 'In-memory database server frequently lacking authentication.',
     6668: 'Local Tuya smart plug/appliance control channel.',
     7000: 'Apple AirPlay audio/video streaming receiver service.',
+    7680: 'Built-in Windows Update LAN peer-delivery service.',
     8000: 'Surveillance camera or media management port.',
     8008: 'Chromecast audio/video casting endpoint.',
     8080: 'Secondary web portal or administration interface.',
@@ -363,11 +372,14 @@ class ScannerService {
           ),
       };
       for (final ip in multicastHints.keys) {
-        liveMap[ip] = _LivenessResult(
-          ip: ip,
-          isAlive: true,
-          rttMs: 8,
-          openWakePorts: <int>{},
+        liveMap.putIfAbsent(
+          ip,
+          () => _LivenessResult(
+            ip: ip,
+            isAlive: true,
+            rttMs: 8,
+            openWakePorts: <int>{},
+          ),
         );
       }
 
@@ -696,64 +708,133 @@ class ScannerService {
         }
       }
 
-      final localPhoneModel = await LanIdentityService.getLocalPhoneModel();
+      final localPhoneModel =
+          ctx.localDeviceModel ?? await LanIdentityService.getLocalPhoneModel();
 
       // Phase 2: Deep Security Port Audit & Multi-Protocol Naming on Confirmed Live Hosts
       final List<DiscoveredDevice> discovered = [];
       final liveList = liveMap.values.toList();
-      const int auditConcurrency = 6;
-      emitProgress(
-        ratio: 0.86,
-        completedHosts: targetIps.length + 30,
-        currentTarget: liveList.isNotEmpty ? liveList.first.ip : gatewayIp,
-        devicesFound: liveList.length,
-        stageIndex: 5,
-        stageLabelEn: 'Security Audit & Local AI Check',
-        stageLabelZh: '端口安全体检与本地 AI 分析',
-      );
-      for (int i = 0; i < liveList.length; i += auditConcurrency) {
-        if (_isScanCancelled) break;
-        final end = (i + auditConcurrency > liveList.length)
-            ? liveList.length
-            : i + auditConcurrency;
-        final chunk = liveList.sublist(i, end);
-
-        final devices = await Future.wait(chunk.map((live) => _auditLiveHost(
-              live: live,
-              gatewayIp: gatewayIp,
-              isLocalPhone: live.ip == localIp,
-              localPhoneName: localPhoneModel,
-              perPortTimeoutMs: auditTimeoutMs,
-              multicastHint: multicastHints[live.ip],
-            )));
-
-        for (final dev in devices) {
-          discovered.add(_hydrateSavedMetadata(dev));
+      if (_isScanCancelled) {
+        // Return lightweight snapshots for already-discovered hosts instead of discarding them!
+        for (final live in liveList) {
+          final hint = multicastHints[live.ip];
+          final ports = <PortInfo>[];
+          final vulns = <SecurityVulnerability>[];
+          for (final wp in {...live.openWakePorts, ...?hint?.openUdpPorts}) {
+            final isSecure = _safePorts.contains(wp);
+            final vuln = VulnerabilityDatabase.getVulnerabilityForPort(wp);
+            if (vuln != null &&
+                vuln.penaltyPoints > 0 &&
+                !vulns.any((v) => v.id == vuln.id)) {
+              vulns.add(vuln);
+            }
+            ports.add(PortInfo(
+              port: wp,
+              serviceName: serviceNameForPort(wp),
+              isSecure: isSecure,
+              description: _portDescriptions[wp] ?? 'Network service.',
+            ));
+          }
+          ports.sort((a, b) => a.port.compareTo(b.port));
+          vulns.sort((a, b) => b.penaltyPoints.compareTo(a.penaltyPoints));
+          final openNums = ports.map((p) => p.port).toList();
+          final bestName = hint?.bestName;
+          final vendor = VendorLookupService.inferVendor(
+            bestName ?? '',
+            live.ip,
+            gatewayIp,
+            macAddress: hint?.macAddress,
+            openPorts: openNums,
+            hintedVendor: hint?.vendor,
+            ttl: hint?.ttl,
+          );
+          final cat = live.ip == localIp
+              ? DeviceCategory.phoneOrTablet
+              : VendorLookupService.inferCategory(
+                  ip: live.ip,
+                  gatewayIp: gatewayIp,
+                  openPorts: openNums,
+                  hostname: bestName ?? '',
+                  vendor: vendor,
+                  ttl: hint?.ttl,
+                );
+          final displayHost = bestName ??
+              VendorLookupService.smartFallbackName(
+                ip: live.ip,
+                category: cat,
+                vendor: vendor,
+                isLocalPhone: live.ip == localIp,
+                isGateway: live.ip == gatewayIp,
+                model: hint?.model,
+                localPhoneName: localPhoneModel,
+              );
+          discovered.add(_hydrateSavedMetadata(DiscoveredDevice(
+            ip: live.ip,
+            macAddress: hint?.macAddress,
+            hostname: displayHost,
+            vendor: vendor,
+            category: cat,
+            openPorts: ports,
+            vulnerabilities: vulns,
+            responseTimeMs: live.rttMs,
+          )));
         }
-
-        final auditFrac = end / (liveList.isEmpty ? 1 : liveList.length);
+      } else {
+        const int auditConcurrency = 6;
         emitProgress(
-          ratio: 0.86 + 0.13 * auditFrac,
-          completedHosts: targetIps.length + 30 + (auditFrac * 20).round(),
-          currentTarget: chunk.last.ip,
+          ratio: 0.86,
+          completedHosts: targetIps.length + 30,
+          currentTarget: liveList.isNotEmpty ? liveList.first.ip : gatewayIp,
           devicesFound: liveList.length,
           stageIndex: 5,
           stageLabelEn: 'Security Audit & Local AI Check',
           stageLabelZh: '端口安全体检与本地 AI 分析',
-          isCancelled: _isScanCancelled,
         );
-      }
+        for (int i = 0; i < liveList.length; i += auditConcurrency) {
+          if (_isScanCancelled) break;
+          final end = (i + auditConcurrency > liveList.length)
+              ? liveList.length
+              : i + auditConcurrency;
+          final chunk = liveList.sublist(i, end);
 
-      emitProgress(
-        ratio: 1.0,
-        completedHosts: totalSteps,
-        currentTarget: gatewayIp,
-        devicesFound: discovered.length,
-        stageIndex: 5,
-        stageLabelEn: 'Finalizing Report',
-        stageLabelZh: '正在生成体检结果',
-        isCancelled: _isScanCancelled,
-      );
+          final devices = await Future.wait(chunk.map((live) => _auditLiveHost(
+                live: live,
+                gatewayIp: gatewayIp,
+                isLocalPhone: live.ip == localIp,
+                localPhoneName: localPhoneModel,
+                perPortTimeoutMs: auditTimeoutMs,
+                multicastHint: multicastHints[live.ip],
+              )));
+
+          for (final dev in devices) {
+            discovered.add(_hydrateSavedMetadata(dev));
+          }
+
+          final auditFrac = end / (liveList.isEmpty ? 1 : liveList.length);
+          emitProgress(
+            ratio: 0.86 + 0.13 * auditFrac,
+            completedHosts: targetIps.length + 30 + (auditFrac * 20).round(),
+            currentTarget: chunk.last.ip,
+            devicesFound: liveList.length,
+            stageIndex: 5,
+            stageLabelEn: 'Security Audit & Local AI Check',
+            stageLabelZh: '端口安全体检与本地 AI 分析',
+            isCancelled: _isScanCancelled,
+          );
+        }
+
+        if (!_isScanCancelled) {
+          emitProgress(
+            ratio: 1.0,
+            completedHosts: totalSteps,
+            currentTarget: gatewayIp,
+            devicesFound: discovered.length,
+            stageIndex: 5,
+            stageLabelEn: 'Finalizing Report',
+            stageLabelZh: '正在生成体检结果',
+          );
+        }
+      }
 
       discovered.sort((a, b) {
         if (a.category == DeviceCategory.gateway &&
@@ -859,11 +940,16 @@ class ScannerService {
           ? null
           : vendor;
 
+    final timeoutMs =
+        AppSettingsService().portScanTimeoutMs.clamp(220, 800);
+    final localModel =
+        isLocalPhone ? await LanIdentityService.getLocalPhoneModel() : null;
     final audited = await _auditLiveHost(
       live: liveCheck,
       gatewayIp: gatewayIp,
       isLocalPhone: isLocalPhone,
-      perPortTimeoutMs: 320,
+      localPhoneName: localModel,
+      perPortTimeoutMs: timeoutMs,
       multicastHint: existingHint,
     );
 
@@ -933,16 +1019,21 @@ class ScannerService {
         .toList();
     if (lines.isEmpty) return null;
 
+    String cleanLine(String s) {
+      final cleaned = s.replaceAll(RegExp(r'[^\x20-\x7E]'), '').trim();
+      return cleaned.length > 64 ? '${cleaned.substring(0, 64)}...' : cleaned;
+    }
+
     if (port == 80 || port == 8080 || port == 8888 || port == 554) {
       for (final l in lines) {
         if (l.toLowerCase().startsWith('server:')) {
-          return '${lines.first} • $l';
+          final merged = cleanLine('${lines.first} • $l');
+          return merged.isEmpty ? null : merged;
         }
       }
     }
-    final first = lines.first.replaceAll(RegExp(r'[^\x20-\x7E]'), '').trim();
-    if (first.isEmpty) return null;
-    return first.length > 64 ? '${first.substring(0, 64)}...' : first;
+    final first = cleanLine(lines.first);
+    return first.isEmpty ? null : first;
   }
 
   Future<DiscoveredDevice> _auditLiveHost({
@@ -966,8 +1057,6 @@ class ScannerService {
           : w + portWaveSize;
       final wave = probePorts.sublist(w, waveEnd);
 
-      // Benign encrypted or non-vulnerable consumer media/printing ports
-      const safePorts = {22, 443, 631, 1400, 7000, 8008, 8443, 8883, 62078};
       await Future.wait(wave.map((port) async {
         Socket? socket;
         try {
@@ -982,7 +1071,7 @@ class ScannerService {
             banner = await tryGrabBanner(socket, ip, port);
           }
 
-          final isSecure = safePorts.contains(port);
+          final isSecure = _safePorts.contains(port);
           final vuln = VulnerabilityDatabase.getVulnerabilityForPort(port);
           if (vuln != null && vuln.penaltyPoints > 0) {
             detectedVulns.add(vuln);
@@ -1002,11 +1091,11 @@ class ScannerService {
       }));
     }
 
-    // If a wake port opened in Stage 1 but dropped during Stage 2 burst, keep it recorded
-    const safeWakePorts = {22, 443, 631, 1400, 7000, 8008, 8443, 8883, 62078};
-    for (final wp in live.openWakePorts) {
+    // Merge Stage-1 open wake ports AND Phase-0 confirmed UDP open ports (1900 UPnP, 5353 mDNS, 5683 CoAP)
+    final extraPorts = <int>{...live.openWakePorts, ...?multicastHint?.openUdpPorts};
+    for (final wp in extraPorts) {
       if (!openPorts.any((p) => p.port == wp)) {
-        final isSecure = safeWakePorts.contains(wp);
+        final isSecure = _safePorts.contains(wp);
         final vuln = VulnerabilityDatabase.getVulnerabilityForPort(wp);
         if (vuln != null &&
             vuln.penaltyPoints > 0 &&
@@ -1302,6 +1391,7 @@ class ScannerService {
       ),
     ];
 
-    return raw.map(_hydrateSavedMetadata).toList();
+    // Keep Demo Mode strictly isolated from real HistoryService saved aliases/trust
+    return raw;
   }
 }

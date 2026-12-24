@@ -18,6 +18,7 @@ import 'package:wifi_guardian_app/services/report_export_service.dart';
 import 'package:wifi_guardian_app/services/scanner_service.dart';
 import 'package:wifi_guardian_app/services/security_scoring_service.dart';
 import 'package:wifi_guardian_app/services/vendor_lookup_service.dart';
+import 'package:wifi_guardian_app/services/vulnerability_db.dart';
 
 void main() {
   test('core scoring, escaping, vendor, camera, persistence, and anomaly invariants', () {
@@ -499,8 +500,9 @@ void main() {
       ReportExportService.escapeCsvField('=HYPERLINK("http://evil.com","Click")'),
       startsWith('"\'='),
     );
-    expect(ReportExportService.escapeCsvField('+cmd|/C calc!A0'), startsWith("'+"));
-    expect(ReportExportService.escapeCsvField('@SUM(1+1)'), startsWith("'@"));
+    expect(ReportExportService.escapeCsvField('+cmd|/C calc!A0'), startsWith('"\'+'));
+    expect(ReportExportService.escapeCsvField('@SUM(1+1)'), startsWith('"\'@'));
+    expect(ReportExportService.escapeCsvField('|cmd /c calc'), startsWith('"\'|'));
     final safeMd = ReportExportService.escapeMdCell('<script>alert(`x`)</script> | host');
     expect(safeMd, isNot(contains('<script>')));
     expect(safeMd, isNot(contains('`')));
@@ -719,6 +721,217 @@ void main() {
       stageIndex: 4,
     );
     expect(weightedProg.ratio, closeTo(0.64, 0.001));
+
+    // 10. Phase A hardening invariants: score ceilings, Demo isolation, redirect guard, vuln DB, MAC, CIDR & HTML/CSV
+    final criticalVuln = VulnerabilityDatabase.getVulnerabilityForPort(23)!;
+    final highVuln = VulnerabilityDatabase.getVulnerabilityForPort(8000)!;
+    expect(VulnerabilityDatabase.getVulnerabilityForPort(37777)?.riskLevel, RiskLevel.critical);
+    expect(highVuln.riskLevel, RiskLevel.high);
+    expect(VulnerabilityDatabase.getVulnerabilityForPort(6668)?.riskLevel, RiskLevel.low);
+
+    final nineteenClean = List.generate(
+      19,
+      (i) => DiscoveredDevice(
+        ip: '192.168.1.${10 + i}',
+        hostname: 'Clean-$i',
+        openPorts: const [],
+        vulnerabilities: const [],
+      ),
+    );
+    final dilutedCritical = SecurityScoringService.evaluateNetworkHealth(
+      subnet: '192.168.1',
+      localIp: '192.168.1.10',
+      gatewayIp: '192.168.1.1',
+      wifiSsid: 'LargeHome',
+      devices: [
+        ...nineteenClean,
+        DiscoveredDevice(
+          ip: '192.168.1.99',
+          hostname: 'Backdoor-Cam',
+          openPorts: const [
+            PortInfo(port: 23, serviceName: 'Telnet', isSecure: false, description: 'Telnet'),
+          ],
+          vulnerabilities: [criticalVuln],
+        ),
+      ],
+    );
+    expect(dilutedCritical.overallScore, lessThanOrEqualTo(69));
+    expect(dilutedCritical.tier, SecurityTier.fair);
+
+    final dilutedHigh = SecurityScoringService.evaluateNetworkHealth(
+      subnet: '192.168.1',
+      localIp: '192.168.1.10',
+      gatewayIp: '192.168.1.1',
+      wifiSsid: 'LargeHome',
+      devices: [
+        ...nineteenClean,
+        DiscoveredDevice(
+          ip: '192.168.1.98',
+          hostname: 'Hikvision-NVR',
+          openPorts: const [
+            PortInfo(port: 8000, serviceName: 'Hikvision', isSecure: false, description: 'NVR'),
+          ],
+          vulnerabilities: [highVuln],
+        ),
+      ],
+    );
+    expect(dilutedHigh.overallScore, lessThanOrEqualTo(84));
+
+    // Demo Mode checklist isolation & knownSafeIps untrust cleanup
+    hist.clearDemoState();
+    hist.toggleFixStep('192.168.1.50', 'VULN-23', 0, isDemo: true);
+    expect(hist.getCompletedSteps('192.168.1.50', 'VULN-23', isDemo: true), contains(0));
+    expect(hist.getCompletedSteps('192.168.1.50', 'VULN-23', isDemo: false), isEmpty);
+    hist.clearDemoState();
+    expect(hist.getCompletedSteps('192.168.1.50', 'VULN-23', isDemo: true), isEmpty);
+
+    hist.trustAllDevices(const [routerV1]);
+    expect(hist.knownSafeIps, contains('192.168.0.1'));
+    hist.setDeviceTrusted('192.168.0.1', false);
+    expect(hist.knownSafeIps, isNot(contains('192.168.0.1')));
+    hist.resetBaselineForTesting();
+
+    // Gateway HTTPS redirect same-host guard & IPv6 ULA classification
+    expect(
+      GatewaySecurityService.isValidGatewayHttpsRedirect(
+        Uri.parse('https://192.168.0.1:8443/login'),
+        '192.168.0.1',
+      ),
+      isTrue,
+    );
+    expect(
+      GatewaySecurityService.isValidGatewayHttpsRedirect(
+        Uri.parse('https://192.168.0.99/login'),
+        '192.168.0.1',
+      ),
+      isFalse,
+    );
+    expect(
+      GatewaySecurityService.classifyDns(
+        dnsServers: const ['fd12:3456::1'],
+        nxdomainHijacked: false,
+      ),
+      DnsSecurityStatus.localRouter,
+    );
+    expect(
+      GatewaySecurityService.classifyDns(
+        dnsServers: const ['f000::1'],
+        nxdomainHijacked: false,
+      ),
+      DnsSecurityStatus.unknownExternal,
+    );
+
+    // Randomized MAC IEEE U/L bit, Tapo smart plug vs camera, WSD printer, CIDR bounds & mask validation
+    expect(VendorLookupService.isRandomizedMac('FA:8F:E6:11:22:33'), isTrue);
+    expect(VendorLookupService.isRandomizedMac('1C:61:FB:11:22:33'), isFalse);
+    expect(
+      VendorLookupService.inferCategory(
+        ip: '192.168.0.50',
+        gatewayIp: '192.168.0.1',
+        openPorts: const [],
+        hostname: 'HP-Pavilion-15',
+      ),
+      DeviceCategory.computer,
+    );
+    expect(
+      VendorLookupService.inferCategory(
+        ip: '192.168.0.51',
+        gatewayIp: '192.168.0.1',
+        openPorts: const [],
+        hostname: 'Tapo-P100',
+      ),
+      DeviceCategory.iotDevice,
+    );
+    expect(
+      LanIdentityService.parseWsDiscoveryResponse(
+        '<ProbeMatches><Types>wprt:PrintDeviceType</Types></ProbeMatches>',
+      )?.model,
+      'Network WSD Printer',
+    );
+    final homeCtx = NetworkContext(
+      localIp: '192.168.0.196',
+      subnetPrefix: '192.168.0',
+      gatewayIp: '192.168.0.1',
+      wifiSsid: 'Home',
+    );
+    expect(homeCtx.containsIp('192.168.0.0'), isFalse);
+    expect(homeCtx.containsIp('192.168.0.255'), isFalse);
+    expect(NetworkInfoService.submaskToPrefixLength('255.255.0.255'), 24);
+    final meshCtx = NetworkContext(
+      localIp: '192.168.70.15',
+      subnetPrefix: '192.168.70',
+      gatewayIp: '192.168.68.1',
+      wifiSsid: 'Mesh',
+      prefixLength: 22,
+    );
+    expect(meshCtx.cidrSubnetKey, '192.168.68.0/22');
+
+    // HTML report renders HTTPS 443 cleanly (never badge-low) & CSV report exports valid rows
+    final safeHttpsAudit = SecurityScoringService.evaluateNetworkHealth(
+      subnet: '192.168.0',
+      localIp: '192.168.0.10',
+      gatewayIp: '192.168.0.1',
+      wifiSsid: 'SafeHome',
+      devices: const [
+        DiscoveredDevice(
+          ip: '192.168.0.1',
+          hostname: 'Hardened-Router',
+          openPorts: [
+            PortInfo(port: 443, serviceName: 'HTTPS', isSecure: true, description: 'HTTPS'),
+          ],
+          vulnerabilities: [],
+        ),
+      ],
+    );
+    final safeHtml = ReportExportService.generateHtmlReport(safeHttpsAudit);
+    expect(safeHtml, isNot(contains('class="badge badge-low"')));
+    expect(safeHtml, contains('class="badge badge-excellent">SAFE'));
+    expect(ReportExportService.generateCsvReport(safeHttpsAudit), contains('443(HTTPS)'));
+
+    // AI v2.1 anti-shortcut regressions (MacBook AirPlay+Redis, NAS 5-safe+Telnet, clean cloud camera)
+    const macAirplayRedis = DiscoveredDevice(
+      ip: '192.168.0.71',
+      hostname: 'MacBook-Pro',
+      category: DeviceCategory.computer,
+      openPorts: [
+        PortInfo(port: 7000, serviceName: 'AirPlay', isSecure: true, description: 'AirPlay'),
+        PortInfo(port: 6379, serviceName: 'Redis', isSecure: false, description: 'Redis'),
+      ],
+      vulnerabilities: [],
+    );
+    final macPred = LocalAiForest.predict(macAirplayRedis)!;
+    expect(macPred.severity, AnomalySeverity.critical);
+    expect(macPred.anomalyScore, greaterThanOrEqualTo(0.70));
+
+    const nasFiveSafeTelnet = DiscoveredDevice(
+      ip: '192.168.0.72',
+      hostname: 'Home-NAS',
+      category: DeviceCategory.computer,
+      openPorts: [
+        PortInfo(port: 22, serviceName: 'SSH', isSecure: true, description: 'SSH'),
+        PortInfo(port: 443, serviceName: 'HTTPS', isSecure: true, description: 'HTTPS'),
+        PortInfo(port: 8443, serviceName: 'HTTPS-Alt', isSecure: true, description: 'HTTPS'),
+        PortInfo(port: 631, serviceName: 'IPP', isSecure: true, description: 'IPP'),
+        PortInfo(port: 7000, serviceName: 'AirPlay', isSecure: true, description: 'AirPlay'),
+        PortInfo(port: 23, serviceName: 'Telnet', isSecure: false, description: 'Telnet'),
+      ],
+      vulnerabilities: [],
+    );
+    final nasPred = LocalAiForest.predict(nasFiveSafeTelnet)!;
+    expect(nasPred.severity, AnomalySeverity.critical);
+    expect(nasPred.anomalyScore, greaterThanOrEqualTo(0.75));
+
+    const securedCloudCam = DiscoveredDevice(
+      ip: '192.168.0.73',
+      hostname: 'Cloud-Camera',
+      category: DeviceCategory.smartCamera,
+      isTrusted: true,
+      openPorts: [],
+      vulnerabilities: [],
+    );
+    final cleanCamPred = LocalAiForest.predict(securedCloudCam)!;
+    expect(cleanCamPred.severity, AnomalySeverity.normal);
+    expect(cleanCamPred.anomalyScore, lessThan(0.15));
   });
 
   testWidgets('end-to-end Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {
@@ -811,11 +1024,15 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
 
-    // 5. Open Export Audit Report Modal and switch formats
+    // 5. Open Export Audit Report Modal and switch formats (JSON + CSV)
     await tester.tap(find.byIcon(Icons.description_outlined));
     await tester.pumpAndSettle();
     expect(find.text('Export Security Audit Report'), findsOneWidget);
+    await tester.ensureVisible(find.text('JSON (Technical)'));
     await tester.tap(find.text('JSON (Technical)'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('CSV (Excel)'));
+    await tester.tap(find.text('CSV (Excel)'));
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();

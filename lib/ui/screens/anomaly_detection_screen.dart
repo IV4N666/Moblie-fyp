@@ -3,13 +3,22 @@ import '../../models/device_model.dart';
 import '../../services/anomaly_detection_service.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/local_ai_service.dart';
+import 'device_detail_screen.dart';
 
 class AnomalyDetectionScreen extends StatelessWidget {
   final List<DiscoveredDevice> devices;
+  final String? gatewayIp;
+  final String? localIp;
+  final bool isDemoMode;
+  final ValueChanged<DiscoveredDevice>? onDeviceUpdated;
 
   const AnomalyDetectionScreen({
     super.key,
     required this.devices,
+    this.gatewayIp,
+    this.localIp,
+    this.isDemoMode = false,
+    this.onDeviceUpdated,
   });
 
   static const primaryWarm = Color(0xFF6D4C41);
@@ -238,57 +247,74 @@ class AnomalyDetectionScreen extends StatelessWidget {
               margin: const EdgeInsets.symmetric(vertical: 5),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(18)),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                profile.device.displayName,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 14.5,
-                                  color: deepMocha,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => DeviceDetailScreen(
+                      device: profile.device,
+                      gatewayIp: gatewayIp,
+                      localIp: localIp,
+                      isDemoMode: isDemoMode,
+                      onDeviceUpdated: onDeviceUpdated,
+                    ),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  profile.device.displayName,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14.5,
+                                    color: deepMocha,
+                                  ),
                                 ),
-                              ),
-                              Text(
-                                '${profile.device.ip} • ${profile.device.categoryLocalizedName(isZh)}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.grey.shade600,
+                                Text(
+                                  '${profile.device.ip} • ${profile.device.categoryLocalizedName(isZh)}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.grey.shade600,
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: statusBg,
-                            borderRadius: BorderRadius.circular(12),
-                            border:
-                                Border.all(color: statusColor.withOpacity(0.3)),
-                          ),
-                          child: Text(
-                            isZh
-                                ? '异常度 $devScorePct%'
-                                : '$devScorePct% Anomaly',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: statusColor,
+                              ],
                             ),
                           ),
-                        ),
-                      ],
-                    ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: statusBg,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                  color: statusColor.withOpacity(0.3)),
+                            ),
+                            child: Text(
+                              isZh
+                                  ? '异常度 $devScorePct%'
+                                  : '$devScorePct% Anomaly',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: statusColor,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(Icons.chevron_right_rounded,
+                              size: 18, color: Colors.grey.shade400),
+                        ],
+                      ),
                     if (isExpert) ...[
                       const SizedBox(height: 6),
                       Text(
@@ -367,8 +393,8 @@ class AnomalyDetectionScreen extends StatelessWidget {
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
-                                  child: RichText(
-                                    text: TextSpan(
+                                  child: Text.rich(
+                                    TextSpan(
                                       style: TextStyle(
                                         fontSize: 12,
                                         height: 1.4,
@@ -392,7 +418,21 @@ class AnomalyDetectionScreen extends StatelessWidget {
                               ],
                             ),
                           )),
-                    ] else
+                    ] else if (profile.isAnomalous)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2.0),
+                        child: Text(
+                          isZh
+                              ? '⚠️ 本地 AI 检测到异常端口或风险特征组合，点击卡片查看详情与修复建议。'
+                              : '⚠️ Local AI flagged an unusual port/risk profile. Tap card to inspect and harden.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: statusColor,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      )
+                    else
                       Padding(
                         padding: const EdgeInsets.only(top: 2.0),
                         child: Text(
@@ -424,7 +464,7 @@ class AnomalyDetectionScreen extends StatelessWidget {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                '${isZh ? "小白建议操作：" : "What to do now: "}${profile.recommendedAction(isZh)}',
+                                '${isZh ? "推荐处理步骤：" : "What to do now: "}${profile.recommendedAction(isZh)}',
                                 style: const TextStyle(
                                   fontSize: 11.5,
                                   height: 1.4,
@@ -439,6 +479,7 @@ class AnomalyDetectionScreen extends StatelessWidget {
                     ],
                   ],
                 ),
+              ),
               ),
             );
           }),

@@ -12,6 +12,8 @@ class NetworkContext {
   final int? linkSpeedMbps;  // e.g. 866 Mbps
   final int? rssiDbm;        // e.g. -52 dBm
   final List<String> dnsServers;
+  final bool isConnectedToWifi;
+  final String? localDeviceModel;
 
   NetworkContext({
     required this.localIp,
@@ -23,6 +25,8 @@ class NetworkContext {
     this.linkSpeedMbps,
     this.rssiDbm,
     this.dnsServers = const [],
+    this.isConnectedToWifi = true,
+    this.localDeviceModel,
   });
 
   static String? frequencyMhzToBand(int? mhz) {
@@ -62,15 +66,17 @@ class NetworkContext {
   int get _effectivePrefix => prefixLength.clamp(16, 30);
 
   int get _maskInt =>
-      _effectivePrefix == 0 ? 0 : ((0xFFFFFFFF << (32 - _effectivePrefix)) & 0xFFFFFFFF) >>> 0;
+      ((0xFFFFFFFF << (32 - _effectivePrefix)) & 0xFFFFFFFF) >>> 0;
 
-  /// True when [ip] belongs to this Wi-Fi CIDR subnet (supports /24, /23, /22 mesh, /28 hotspot)
+  /// True when [ip] is a usable host inside this Wi-Fi CIDR subnet (excludes network & broadcast)
   bool containsIp(String ip) {
     if (ip == gatewayIp) return true;
     final a = ipToInt(localIp);
     final b = ipToInt(ip);
     if (a == null || b == null) return ip.startsWith('$subnetPrefix.');
-    return (a & _maskInt) == (b & _maskInt);
+    final net = (a & _maskInt) >>> 0;
+    final bcast = (net | (~_maskInt & 0xFFFFFFFF)) >>> 0;
+    return b > net && b < bcast;
   }
 
   /// Directed subnet broadcast IPv4 (e.g. 192.168.0.255 on /24, 192.168.71.255 on /22)
@@ -79,6 +85,14 @@ class NetworkContext {
     if (a == null) return '$subnetPrefix.255';
     final bcast = ((a & _maskInt) | (~_maskInt & 0xFFFFFFFF)) >>> 0;
     return intToIp(bcast);
+  }
+
+  /// Canonical CIDR subnet identifier for Watchdog home-network matching (e.g. 192.168.68.0/22)
+  String get cidrSubnetKey {
+    final a = ipToInt(localIp);
+    if (a == null) return subnetPrefix;
+    final net = (a & _maskInt) >>> 0;
+    return '${intToIp(net)}/$_effectivePrefix';
   }
 
   /// Enumerates usable host IPs in the Wi-Fi subnet (caps active sweep at /22 = 1022 hosts)
@@ -114,14 +128,24 @@ class NetworkInfoService {
     final val = NetworkContext.ipToInt(mask);
     if (val == null || val == 0) return 24;
     int bits = 0;
+    bool seenZero = false;
     for (int i = 31; i >= 0; i--) {
       if ((val & (1 << i)) != 0) {
+        if (seenZero) return 24; // Reject non-contiguous masks like 255.255.0.255
         bits++;
       } else {
-        break;
+        seenZero = true;
       }
     }
     return (bits >= 16 && bits <= 30) ? bits : 24;
+  }
+
+  static String _unwrapSsidQuotes(String raw) {
+    final s = raw.trim();
+    if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+      return s.substring(1, s.length - 1);
+    }
+    return s;
   }
 
   Future<NetworkContext> getCurrentNetworkContext() async {
@@ -133,6 +157,7 @@ class NetworkInfoService {
     int? freqMhz;
     int? linkSpeed;
     int? rssi;
+    String? nativeModel;
     List<String> dnsServers = const [];
 
     // 1. Prefer Android ConnectivityManager LinkProperties (works with ZERO Location permission!)
@@ -145,12 +170,14 @@ class NetworkInfoService {
       final ls = linkInfo['linkSpeedMbps'];
       final r = linkInfo['rssiDbm'];
       final rawDns = linkInfo['dnsServers'];
+      final dm = linkInfo['deviceModel']?.toString().trim();
       if (lip != null && isPrivateLanIpv4(lip)) wifiIp = lip;
       if (gw != null && isPrivateLanIpv4(gw)) gatewayIp = gw;
       if (plen is int && plen >= 16 && plen <= 30) nativePrefixLen = plen;
       if (f is int && f > 0) freqMhz = f;
       if (ls is int && ls > 0) linkSpeed = ls;
       if (r is int && r < 0 && r > -120) rssi = r;
+      if (dm != null && dm.isNotEmpty) nativeModel = dm;
       if (rawDns is List) {
         dnsServers = rawDns
             .map((e) => e.toString().trim())
@@ -165,9 +192,11 @@ class NetworkInfoService {
     try {
       gatewayIp ??= await _networkInfo.getWifiGatewayIP();
     } catch (_) {}
-    try {
-      submask = await _networkInfo.getWifiSubmask();
-    } catch (_) {}
+    if (nativePrefixLen == null) {
+      try {
+        submask = await _networkInfo.getWifiSubmask();
+      } catch (_) {}
+    }
     try {
       wifiName = await _networkInfo.getWifiName();
     } catch (_) {}
@@ -179,21 +208,31 @@ class NetworkInfoService {
     // Fallback: inspect OS network interfaces, prioritizing wlan/en Wi-Fi over cellular/VPN
     wifiIp ??= await _findLocalInterfaceIp();
 
-    final finalIp =
-        (wifiIp != null && wifiIp.isNotEmpty) ? wifiIp : '192.168.1.105';
+    final hasWifi = wifiIp != null && wifiIp.isNotEmpty;
+    final finalIp = hasWifi ? wifiIp : '0.0.0.0';
     final parts = finalIp.split('.');
     final prefixLen = nativePrefixLen ?? submaskToPrefixLength(submask);
 
     String prefix = '192.168.1';
-    String resolvedGateway = '192.168.1.1';
+    String resolvedGateway = '';
 
-    if (parts.length == 4) {
+    if (hasWifi && parts.length == 4) {
       prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-      resolvedGateway = (gatewayIp != null &&
-              isPrivateLanIpv4(gatewayIp) &&
-              gatewayIp != '0.0.0.0')
-          ? gatewayIp
-          : '$prefix.1';
+      if (gatewayIp != null &&
+          isPrivateLanIpv4(gatewayIp) &&
+          gatewayIp != '0.0.0.0') {
+        resolvedGateway = gatewayIp;
+      } else {
+        final ipInt = NetworkContext.ipToInt(finalIp);
+        if (ipInt != null) {
+          final eff = prefixLen.clamp(16, 30);
+          final mask = ((0xFFFFFFFF << (32 - eff)) & 0xFFFFFFFF) >>> 0;
+          final netBase = (ipInt & mask) >>> 0;
+          resolvedGateway = NetworkContext.intToIp((netBase + 1) >>> 0);
+        } else {
+          resolvedGateway = '$prefix.1';
+        }
+      }
     }
 
     return NetworkContext(
@@ -205,11 +244,13 @@ class NetworkInfoService {
       linkSpeedMbps: linkSpeed,
       rssiDbm: rssi,
       dnsServers: dnsServers,
+      isConnectedToWifi: hasWifi,
+      localDeviceModel: nativeModel,
       wifiSsid: (wifiName != null &&
               wifiName.isNotEmpty &&
               wifiName != '<unknown ssid>')
-          ? wifiName.replaceAll('"', '')
-          : 'Home Wi-Fi',
+          ? _unwrapSsidQuotes(wifiName)
+          : (hasWifi ? 'Home Wi-Fi' : 'No Wi-Fi'),
     );
   }
 
@@ -325,9 +366,9 @@ class NetworkInfoService {
 
   static int scoreInterfaceName(String name, String ip) {
     final lower = name.toLowerCase();
-    // Deprioritize cellular (rmnet/ccmni/pdp) and VPN/tunnel (tun/tap/ppp/wg/utun/tailscale)
+    // Deprioritize cellular (rmnet/ccmni/pdp/v4-rmnet/seth_lte/epdg) and VPN/virtual adapters
     if (RegExp(
-            r'^(tun|tap|ppp|pptp|wg|utun|tailscale|ZeroTier|rmnet|ccmni|pdp|clat|lo|docker|veth|br-)',
+            r'(^(tun|tap|ppp|pptp|wg|utun|tailscale|zerotier|zt\d|rmnet|ccmni|pdp|clat|seth_lte|epdg|lo|docker|veth|br-|vethernet|vmware|virtualbox)|v4-rmnet|v4-ccmni)',
             caseSensitive: false)
         .hasMatch(lower)) {
       return -100;

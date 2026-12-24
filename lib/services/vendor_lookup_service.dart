@@ -69,12 +69,27 @@ class VendorLookupService {
     '5C:AA:FD': 'Sonos Audio',
     '30:F9:47': 'FiberHome (Unifi Router)',
     'BC:9D:4E': 'Skyworth Digital',
-    'FA:8F:E6': 'Skyworth Digital',
     'B8:50:D8': 'Xiaomi Communications',
     '40:3F:8C': 'TP-Link Technologies',
     '54:AF:97': 'TP-Link Technologies',
     '68:FF:7B': 'TP-Link Technologies',
   };
+
+  /// Returns true when the IEEE Locally Administered (U/L) bit is set (modern iOS/Android private MAC).
+  static bool isRandomizedMac(String? macAddress) {
+    if (macAddress == null || macAddress.length < 2) return false;
+    final clean = macAddress.trim().replaceAll('-', ':');
+    final firstHex = clean.split(':').first;
+    final firstByte = int.tryParse(firstHex, radix: 16);
+    if (firstByte == null) return false;
+    return (firstByte & 0x02) != 0;
+  }
+
+  static const List<String> _pcKeywords = [
+    'macbook', 'imac', 'mac-mini', 'pc', 'desktop', 'laptop',
+    'workstation', 'thinkpad', 'elitebook', 'pavilion', 'probook',
+    'spectre', 'omen', 'envy', 'dell', 'lenovo', 'surface', 'windows',
+  ];
 
   static bool _matchesKeyword(String text, List<String> tokens) {
     for (final token in tokens) {
@@ -105,11 +120,14 @@ class VendorLookupService {
     if (openPorts.contains(554) ||
         openPorts.contains(8554) ||
         openPorts.contains(37777) ||
-        openPorts.contains(2323) ||
         _matchesKeyword(lowerHost, [
-          'cam', 'ipcam', 'camera', 'tapo', 'dahua', 'hikvision',
+          'cam', 'ipcam', 'camera', 'dahua', 'hikvision',
           'ezviz', 'imou', 'reolink', 'wyze', 'eufy', 'ring', 'nest-cam',
-        ])) {
+        ]) ||
+        (_matchesKeyword(lowerHost, ['tapo']) &&
+            (openPorts.contains(8000) ||
+                openPorts.contains(2020) ||
+                _matchesKeyword(lowerHost, ['c100', 'c200', 'c210', 'c310', 'c320', 'c500', 'cam'])))) {
       return DeviceCategory.smartCamera;
     }
 
@@ -117,11 +135,7 @@ class VendorLookupService {
     final looksLikePc = openPorts.contains(445) ||
         openPorts.contains(139) ||
         openPorts.contains(3389) ||
-        _matchesKeyword(lowerHost, [
-          'macbook', 'imac', 'mac-mini', 'pc', 'desktop', 'laptop',
-          'workstation', 'thinkpad', 'elitebook', 'pavilion', 'probook',
-          'spectre', 'omen', 'envy', 'dell', 'lenovo', 'surface', 'windows', 'wsd',
-        ]);
+        _matchesKeyword(lowerHost, _pcKeywords);
 
     if (!looksLikePc &&
         (openPorts.contains(515) ||
@@ -153,15 +167,7 @@ class VendorLookupService {
       return DeviceCategory.phoneOrTablet;
     }
 
-    if (openPorts.contains(445) ||
-        openPorts.contains(139) ||
-        openPorts.contains(3389) ||
-        openPorts.contains(22) ||
-        _matchesKeyword(lowerHost, [
-          'macbook', 'imac', 'mac-mini', 'pc', 'desktop', 'laptop',
-          'workstation', 'thinkpad', 'dell', 'lenovo', 'surface',
-          'windows', 'wsd',
-        ])) {
+    if (looksLikePc || openPorts.contains(22)) {
       return DeviceCategory.computer;
     }
 
@@ -176,7 +182,7 @@ class VendorLookupService {
           'esp', 'esp32', 'esp8266', 'esphome', 'tuya', 'sonoff', 'hue',
           'wemo', 'tasmota', 'raspberry', 'raspberrypi', 'homeassistant',
           'aqara', 'mijia', 'yeelight', 'roborock', 'shelly',
-          'miio', 'xiaomi', 'kasa', 'wiz', 'ewelink', 'matter', 'coap',
+          'miio', 'xiaomi', 'kasa', 'tapo', 'wiz', 'ewelink', 'matter', 'coap',
         ])) {
       return DeviceCategory.iotDevice;
     }
@@ -206,9 +212,9 @@ class VendorLookupService {
       return hintedVendor.trim();
     }
 
-    if (macAddress != null && macAddress.length >= 8) {
+    if (macAddress != null && macAddress.length >= 8 && !isRandomizedMac(macAddress)) {
       final prefix =
-          macAddress.substring(0, 8).toUpperCase().replaceAll('-', ':');
+          macAddress.trim().substring(0, 8).toUpperCase().replaceAll('-', ':');
       final ouiMatch = _ouiVendors[prefix];
       if (ouiMatch != null) return ouiMatch;
     }
@@ -323,8 +329,13 @@ class VendorLookupService {
       return 'Espressif Systems';
     }
 
-    if (ip == gatewayIp || ip.endsWith('.1')) {
+    final hasExplicitGw = gatewayIp != null && gatewayIp.isNotEmpty;
+    if ((hasExplicitGw && ip == gatewayIp) ||
+        (!hasExplicitGw && ip.endsWith('.1'))) {
       return 'Router / Network Gateway';
+    }
+    if (isRandomizedMac(macAddress)) {
+      return 'Privacy-Randomized Device';
     }
     if (ttl != null && ttl > 64 && ttl <= 128) {
       return 'Microsoft Windows PC';

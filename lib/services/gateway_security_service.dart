@@ -153,10 +153,16 @@ class GatewaySecurityService {
 
   static bool _isLocalIpv6(String addr) {
     final lower = addr.toLowerCase();
-    return lower == '::1' ||
-        lower.startsWith('fe80:') ||
-        lower.startsWith('fc') ||
-        lower.startsWith('fd');
+    if (lower == '::1' || lower == '0:0:0:0:0:0:0:1') return true;
+    if (lower.startsWith('fe80:')) return true;
+    // Strict RFC 4193 ULA fc00::/7 requires a full 4-hex-digit first hextet (fc00..fdff)
+    if (RegExp(r'^f[cd][0-9a-f]{2}:').hasMatch(lower)) return true;
+    // IPv4-mapped IPv6 (e.g. ::ffff:192.168.1.1)
+    if (lower.startsWith('::ffff:')) {
+      final mapped = lower.substring(7);
+      return mapped == '127.0.0.1' || NetworkInfoService.isPrivateLanIpv4(mapped);
+    }
+    return false;
   }
 
   static DnsSecurityStatus classifyDns({
@@ -198,19 +204,30 @@ class GatewaySecurityService {
     );
   }
 
-  /// Runs live non-intrusive gateway HTTPS + RFC 2606 `.invalid` NXDOMAIN hijack check.
+  /// Runs live non-intrusive gateway HTTPS (443/8443) + RFC 2606 `.invalid` NXDOMAIN hijack check.
   static Future<GatewaySecurityReport> runCheck({
     required String gatewayIp,
     List<String> dnsServers = const [],
   }) async {
+    if (!NetworkInfoService.isPrivateLanIpv4(gatewayIp)) {
+      return evaluate(
+        gatewayIp: gatewayIp,
+        httpOpen: false,
+        httpsOpen: false,
+        httpRedirectsToHttps: false,
+        dnsServers: dnsServers,
+        nxdomainHijacked: false,
+      );
+    }
     final results = await Future.wait([
       _isPortOpen(gatewayIp, 80),
       _isPortOpen(gatewayIp, 443),
+      _isPortOpen(gatewayIp, 8443),
       _checkNxdomainHijack(),
     ]);
     final httpOpen = results[0];
-    final httpsOpen = results[1];
-    final nxHijacked = results[2];
+    final httpsOpen = results[1] || results[2];
+    final nxHijacked = results[3];
 
     bool redirectsToHttps = false;
     if (httpOpen) {
@@ -241,6 +258,13 @@ class GatewaySecurityService {
     }
   }
 
+  /// Pure helper validating that an HTTP->HTTPS redirect stays strictly on [gatewayIp]
+  /// (blocks MITM redirects to arbitrary third-party or other LAN host IPs).
+  static bool isValidGatewayHttpsRedirect(Uri redirectTarget, String gatewayIp) {
+    if (redirectTarget.scheme.toLowerCase() != 'https') return false;
+    return redirectTarget.host.toLowerCase() == gatewayIp.toLowerCase();
+  }
+
   static Future<bool> _checkHttpRedirectsToHttps(String gatewayIp) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(milliseconds: 650);
@@ -259,10 +283,24 @@ class GatewaySecurityService {
         if (loc.isEmpty) return false;
         final next = uri.resolve(loc);
         if (next.scheme.toLowerCase() == 'https') {
-          return next.host == gatewayIp ||
-              NetworkInfoService.isPrivateLanIpv4(next.host);
+          if (isValidGatewayHttpsRedirect(next, gatewayIp)) {
+            final targetPort = next.hasPort ? next.port : 443;
+            return await _isPortOpen(gatewayIp, targetPort);
+          }
+          // Allow router friendly hostname only if it resolves strictly back to gatewayIp
+          if (InternetAddress.tryParse(next.host) == null) {
+            final resolved = await InternetAddress.lookup(
+              next.host,
+              type: InternetAddressType.IPv4,
+            ).timeout(const Duration(milliseconds: 600));
+            if (resolved.any((a) => a.address == gatewayIp)) {
+              final targetPort = next.hasPort ? next.port : 443;
+              return await _isPortOpen(gatewayIp, targetPort);
+            }
+          }
+          return false;
         }
-        if (next.host != gatewayIp) return false;
+        if (next.host.toLowerCase() != gatewayIp.toLowerCase()) return false;
         uri = next;
       }
       return false;

@@ -12,6 +12,7 @@ import 'ping_diagnostic_screen.dart';
 class DeviceDetailScreen extends StatefulWidget {
   final DiscoveredDevice device;
   final String? gatewayIp;
+  final String? localIp;
   final bool isDemoMode;
   final ValueChanged<DiscoveredDevice>? onDeviceUpdated;
 
@@ -19,6 +20,7 @@ class DeviceDetailScreen extends StatefulWidget {
     super.key,
     required this.device,
     this.gatewayIp,
+    this.localIp,
     this.isDemoMode = false,
     this.onDeviceUpdated,
   });
@@ -67,6 +69,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Text(
           isZh ? '给家庭设备起个好记的名字' : 'Customize Device Name',
@@ -107,6 +110,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
       ),
     );
 
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
     if (!mounted) return;
     if (newName != null) {
       setState(() {
@@ -129,7 +133,11 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
       _currentDevice = _currentDevice.copyWith(isTrusted: newTrust);
     });
     if (!widget.isDemoMode) {
-      _historyService.setDeviceTrusted(_currentDevice.ip, newTrust);
+      _historyService.setDeviceTrusted(
+        _currentDevice.ip,
+        newTrust,
+        macAddress: _currentDevice.macAddress,
+      );
     }
     _notifyParent();
 
@@ -166,6 +174,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
             _currentDevice.ip,
             v.id,
             v.howToFixSteps.length,
+            isDemo: true,
           );
           if (done) {
             resolvedPorts.add(v.affectedPort);
@@ -217,6 +226,9 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
         category: _currentDevice.category,
         vendor: _currentDevice.vendor,
         gatewayIp: widget.gatewayIp ?? '192.168.1.1',
+        isLocalPhone: widget.localIp != null &&
+            widget.localIp!.isNotEmpty &&
+            _currentDevice.ip == widget.localIp,
       );
 
       if (mounted) {
@@ -714,6 +726,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
               (v) => VulnerabilityCard(
                 vulnerability: v,
                 deviceIp: device.ip,
+                isDemoMode: widget.isDemoMode,
                 onChecklistChanged: () => setState(() {}),
               ),
             ),
@@ -1012,7 +1025,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
           final buf = StringBuffer()
             ..write('“${device.displayName}”当前安全分 ${device.securityScore}/100');
           if (topV != null) {
-            buf.write('，最主要隐患是【${topV.localizedTitle(true)}】（端口 ${topV.affectedPort}）：${topV.localizedDescription(true)}');
+            buf.write('，最主要隐患是【${topV.localizedTitle(true)}】（端口 ${topV.affectedPort}）：${topV.localizedWhyDangerous(true)}');
           }
           if (drivers != null) {
             buf.write('\n\n🤖 本地 AI 风险归因：$drivers。');
@@ -1022,7 +1035,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
           final buf = StringBuffer()
             ..write('"${device.displayName}" scores ${device.securityScore}/100');
           if (topV != null) {
-            buf.write('. Top issue: ${topV.title} (port ${topV.affectedPort}) — ${topV.description}');
+            buf.write('. Top issue: ${topV.title} (port ${topV.affectedPort}) — ${topV.localizedWhyDangerous(false)}');
           }
           if (drivers != null) {
             buf.write('\n\n🤖 On-Device AI Drivers: $drivers.');
@@ -1103,7 +1116,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
             device.category == DeviceCategory.computer ||
             device.category == DeviceCategory.phoneOrTablet) {
           return isZh
-              ? '不需要放访客 Wi-Fi。路由器、常用手机、办公电脑和共享打印机建议留在**主 Wi-Fi**，确保家庭内部投屏、打印和文件传输顺畅；只把访客设备、监控摄像头和杂牌智能家电放进访客 Wi-Fi 即可。'
+              ? '不需要放访客 Wi-Fi。路由器、常用手机、办公电脑和共享打印机建议留在「主 Wi-Fi」，确保家庭内部投屏、打印和文件传输顺畅；只把访客设备、监控摄像头和杂牌智能家电放进访客 Wi-Fi 即可。'
               : 'Keep this on your Main Wi-Fi. Phones, laptops, printers, and your router belong on the main network so printing and casting work smoothly — reserve Guest Wi-Fi for visitors, cameras, and IoT gadgets.';
         }
         return isZh

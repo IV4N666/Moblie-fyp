@@ -1,10 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../models/security_model.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/report_export_service.dart';
 
-enum ReportFormat { markdown, html, json }
+enum ReportFormat { markdown, html, json, csv }
 
 class ReportModal extends StatefulWidget {
   final NetworkAuditResult auditResult;
@@ -30,21 +31,33 @@ class ReportModal extends StatefulWidget {
 class _ReportModalState extends State<ReportModal> {
   ReportFormat _selectedFormat = ReportFormat.markdown;
   bool _copied = false;
+  Timer? _copiedTimer;
+  final Map<ReportFormat, String> _reportCache = {};
 
   static const primaryWarm = Color(0xFF6D4C41);
   static const deepMocha = Color(0xFF4E342E);
   static const softBrown = Color(0xFF8D6E63);
   static const warmCream = Color(0xFFF5EFEB);
 
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
+
   String get _currentReportContent {
-    switch (_selectedFormat) {
-      case ReportFormat.markdown:
-        return ReportExportService.generateMarkdownReport(widget.auditResult);
-      case ReportFormat.html:
-        return ReportExportService.generateHtmlReport(widget.auditResult);
-      case ReportFormat.json:
-        return ReportExportService.generateJsonReport(widget.auditResult);
-    }
+    return _reportCache.putIfAbsent(_selectedFormat, () {
+      switch (_selectedFormat) {
+        case ReportFormat.markdown:
+          return ReportExportService.generateMarkdownReport(widget.auditResult);
+        case ReportFormat.html:
+          return ReportExportService.generateHtmlReport(widget.auditResult);
+        case ReportFormat.json:
+          return ReportExportService.generateJsonReport(widget.auditResult);
+        case ReportFormat.csv:
+          return ReportExportService.generateCsvReport(widget.auditResult);
+      }
+    });
   }
 
   void _copyToClipboard(bool isZh) {
@@ -52,7 +65,8 @@ class _ReportModalState extends State<ReportModal> {
     setState(() {
       _copied = true;
     });
-    Future.delayed(const Duration(seconds: 2), () {
+    _copiedTimer?.cancel();
+    _copiedTimer = Timer(const Duration(seconds: 2), () {
       if (mounted) {
         setState(() {
           _copied = false;
@@ -122,8 +136,8 @@ class _ReportModalState extends State<ReportModal> {
                         ),
                         Text(
                           isZh
-                              ? '支持 Markdown、独立网页 HTML 与专业 JSON 格式'
-                              : 'Markdown, Standalone HTML & Technical JSON formats',
+                              ? '支持 Markdown、独立网页 HTML、JSON 与 CSV 格式'
+                              : 'Markdown, Standalone HTML, JSON & CSV formats',
                           style: const TextStyle(fontSize: 11.5, color: softBrown),
                         ),
                       ],
@@ -139,15 +153,16 @@ class _ReportModalState extends State<ReportModal> {
             const SizedBox(height: 8),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
                     _buildFormatChip('Markdown / Text', ReportFormat.markdown),
-                    const SizedBox(width: 8),
                     _buildFormatChip('HTML Report', ReportFormat.html),
-                    const SizedBox(width: 8),
                     _buildFormatChip('JSON (Technical)', ReportFormat.json),
+                    _buildFormatChip('CSV (Excel)', ReportFormat.csv),
                   ],
                 ),
               ),

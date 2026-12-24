@@ -222,6 +222,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _score = audit.overallScore;
         _lastAuditResult = audit;
         _lastDiff = nextDiff;
+        if (_currentFilter != DeviceFilter.all &&
+            _searchQuery.isEmpty &&
+            _filteredDevices.isEmpty) {
+          _currentFilter = DeviceFilter.all;
+        }
       });
     }
   }
@@ -312,6 +317,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
       final ctx = await _netInfoService.getCurrentNetworkContext();
       if (!mounted) return;
+      if (!ctx.isConnectedToWifi) {
+        setState(() => _networkContext = ctx);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(isZh
+                ? '未检测到活跃的 Wi-Fi 连接，请先连上家庭 Wi-Fi 后再开始扫描。'
+                : 'No active Wi-Fi connection detected. Please connect to your home Wi-Fi first.'),
+            backgroundColor: const Color(0xFFD97706),
+          ),
+        );
+        return;
+      }
       final estInit = ((ctx.hostIpsToScan().length / 254.0).clamp(0.25, 4.0) *
               (Platform.isAndroid ? 26.0 : 18.0))
           .round();
@@ -385,8 +402,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         );
         if (_settingsService.watchdogEnabled) {
           AndroidLanBridge.syncWatchdogBaseline(
-            results.map((d) => d.ip).toList(),
-            homeSubnet: ctx.subnetPrefix,
+            _historyService.knownSafeIps.toList(),
+            homeSubnet: ctx.cidrSubnetKey,
             isZh: isZh,
           );
         }
@@ -422,8 +439,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _historyService.trustAllDevices(_devices);
       if (_settingsService.watchdogEnabled) {
         AndroidLanBridge.syncWatchdogBaseline(
-          _devices.map((d) => d.ip).toList(),
-          homeSubnet: _networkContext?.subnetPrefix ?? '',
+          _historyService.knownSafeIps.toList(),
+          homeSubnet: _networkContext?.cidrSubnetKey ?? '',
           isZh: _settingsService.isChinese,
         );
       }
@@ -449,6 +466,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         offlineDeviceNames: [],
         newlyExposedPortAlerts: [],
       );
+      if (_currentFilter == DeviceFilter.newStrangers) {
+        _currentFilter = DeviceFilter.all;
+      }
     });
   }
 
@@ -463,7 +483,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           devices: _devices,
           networkContext: _networkContext,
           diffResult: _lastDiff,
-          previousScore: _historyService.previousAudit?.score,
+          previousScore: _isDemoMode ? null : _historyService.previousAudit?.score,
           isDemoMode: _isDemoMode,
           onDeviceUpdated: _handleDeviceUpdated,
           onTrustAll: _trustAllCurrentDevices,
@@ -475,25 +495,54 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _toggleBackgroundWatchdog() async {
     final isZh = _settingsService.isChinese;
     final next = !_settingsService.watchdogEnabled;
-    _settingsService.setWatchdogEnabled(next);
-    if (next && Platform.isAndroid) {
+
+    if (!_isDemoMode && !Platform.isAndroid) {
+      if (!next) {
+        _settingsService.setWatchdogEnabled(false);
+        return;
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh
+              ? '后台定时防蹭网守护仅支持 Android 手机（依赖系统 JobScheduler）。'
+              : 'Background Watchdog is only supported on Android devices.'),
+          backgroundColor: const Color(0xFFD97706),
+        ),
+      );
+      return;
+    }
+
+    if (next && Platform.isAndroid && !_isDemoMode) {
       try {
         await Permission.notification.request();
       } catch (_) {}
     }
-    // Never leak simulated Demo Mode IPs into the real Android background Watchdog baseline
-    final knownIps = _isDemoMode
-        ? const <String>[]
-        : _devices.map((d) => d.ip).toList();
-    if (Platform.isAndroid) {
-      await AndroidLanBridge.setWatchdogEnabled(
+
+    // Never leak simulated Demo Mode IPs or untrusted NEW strangers into Watchdog baseline
+    if (!_isDemoMode && Platform.isAndroid) {
+      final ok = await AndroidLanBridge.setWatchdogEnabled(
         next,
         intervalHours: 6,
-        knownIps: knownIps,
-        homeSubnet: _isDemoMode ? '' : (_networkContext?.subnetPrefix ?? ''),
+        knownIps: _historyService.knownSafeIps.toList(),
+        homeSubnet: _networkContext?.cidrSubnetKey ?? '',
         isZh: isZh,
       );
+      if (!ok) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(isZh
+                ? '系统未能调度后台定时巡检，请检查省电策略或重试。'
+                : 'Could not schedule Android Background Watchdog. Check battery restrictions and retry.'),
+            backgroundColor: const Color(0xFFC53030),
+          ),
+        );
+        return;
+      }
     }
+
+    _settingsService.setWatchdogEnabled(next);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -758,6 +807,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         builder: (context) => DeviceDetailScreen(
           device: device,
           gatewayIp: _networkContext?.gatewayIp,
+          localIp: _networkContext?.localIp,
           isDemoMode: _isDemoMode,
           onDeviceUpdated: _handleDeviceUpdated,
         ),
@@ -777,6 +827,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final newName = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Text(
@@ -851,6 +902,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
     );
 
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
     if (!mounted) return;
     if (newName != null) {
       if (!_isDemoMode) {
@@ -870,7 +922,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final isExpert = _settingsService.isExpertMode;
     final riskyDevicesCount = _devices.where((d) => d.hasIssues).length;
     final displayDevices = _filteredDevices;
-    final previousScore = _historyService.previousAudit?.score;
+    final previousScore =
+        _isDemoMode ? null : _historyService.previousAudit?.score;
     final topPriority = _topPriorityRiskyDevice;
     final tier = SecurityTierExtension.fromScore(_score);
 
@@ -1017,8 +1070,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ? (isZh ? '演示模式已开启' : 'Presentation Mode Active')
                 : (isZh ? '开启演示测试网络' : 'Presentation Demo Mode'),
             onPressed: () {
+              _historyService.clearDemoState();
               setState(() {
                 _isDemoMode = !_isDemoMode;
+                _devices = [];
+                _score = 100;
+                _hasCompletedScan = false;
+                _lastAuditResult = null;
+                _lastDiff = null;
+                _currentFilter = DeviceFilter.all;
+                _searchQuery = '';
+                _searchController.clear();
               });
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
@@ -1181,9 +1243,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                isZh
-                                    ? '本机 IP: ${_networkContext?.localIp ?? '...'} • ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}${_networkContext?.radioSummaryLabel != null ? " • ${_networkContext!.radioSummaryLabel}" : ""}'
-                                    : 'Your Device: ${_networkContext?.localIp ?? '...'} • ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}${_networkContext?.radioSummaryLabel != null ? " • ${_networkContext!.radioSummaryLabel}" : ""}',
+                                (!_isDemoMode &&
+                                        _networkContext != null &&
+                                        !_networkContext!.isConnectedToWifi)
+                                    ? (isZh
+                                        ? '未连接 Wi-Fi • 请先连上家庭无线网络'
+                                        : 'Not connected to Wi-Fi • Connect to scan')
+                                    : (isZh
+                                        ? '本机 IP: ${_networkContext?.localIp ?? '...'} • ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}${_networkContext?.radioSummaryLabel != null ? " • ${_networkContext!.radioSummaryLabel}" : ""}'
+                                        : 'Your Device: ${_networkContext?.localIp ?? '...'} • ${_networkContext?.subnetPrefix ?? '...'}.0/${_networkContext?.prefixLength ?? 24}${_networkContext?.radioSummaryLabel != null ? " • ${_networkContext!.radioSummaryLabel}" : ""}'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -1686,8 +1754,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
-                                  builder: (context) =>
-                                      AnomalyDetectionScreen(devices: _devices),
+                                  builder: (context) => AnomalyDetectionScreen(
+                                    devices: _devices,
+                                    gatewayIp: _networkContext?.gatewayIp,
+                                    localIp: _networkContext?.localIp,
+                                    isDemoMode: _isDemoMode,
+                                    onDeviceUpdated: _handleDeviceUpdated,
+                                  ),
                                 ),
                               );
                             },
@@ -2169,8 +2242,45 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             style: TextStyle(
                                 fontSize: 11.5, color: Colors.grey.shade700),
                           ),
-                          trailing: device.hasIssues
-                              ? Container(
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (device.customAlias == null &&
+                                  device.hostname.contains('(.'))
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () =>
+                                      _quickRenameDevice(device, isZh),
+                                  child: Container(
+                                    margin: const EdgeInsets.only(right: 6),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 7, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: warmCream,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                          color: const Color(0xFFD7CCC8)),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(Icons.edit_outlined,
+                                            size: 11, color: primaryWarm),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          isZh ? '备注' : 'Label',
+                                          style: const TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                            color: primaryWarm,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              if (device.hasIssues)
+                                Container(
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 8, vertical: 3),
                                   decoration: BoxDecoration(
@@ -2190,50 +2300,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     ),
                                   ),
                                 )
-                              : Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (device.customAlias == null &&
-                                        device.hostname.contains('(.'))
-                                      InkWell(
-                                        borderRadius: BorderRadius.circular(8),
-                                        onTap: () =>
-                                            _quickRenameDevice(device, isZh),
-                                        child: Container(
-                                          margin:
-                                              const EdgeInsets.only(right: 6),
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 7, vertical: 3),
-                                          decoration: BoxDecoration(
-                                            color: warmCream,
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            border: Border.all(
-                                                color:
-                                                    const Color(0xFFD7CCC8)),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              const Icon(Icons.edit_outlined,
-                                                  size: 11, color: primaryWarm),
-                                              const SizedBox(width: 3),
-                                              Text(
-                                                isZh ? '备注' : 'Label',
-                                                style: const TextStyle(
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: primaryWarm,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    const Icon(Icons.check_circle_outline,
-                                        color: Color(0xFF2D6A4F), size: 20),
-                                  ],
-                                ),
+                              else
+                                const Icon(Icons.check_circle_outline,
+                                    color: Color(0xFF2D6A4F), size: 20),
+                            ],
+                          ),
                           onTap: () => _openDeviceDetail(device),
                         ),
                       );

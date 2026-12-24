@@ -7,10 +7,33 @@ class ReportExportService {
   static String escapeCsvField(String s) {
     final cleaned = s.replaceAll('\r', ' ').replaceAll('\n', ' ');
     final trimmed = cleaned.trimLeft();
-    final isFormula = RegExp(r'^[=+\-@\t\r]').hasMatch(trimmed) &&
+    final isFormula = RegExp(r'^[=+\-@|\t\r]').hasMatch(trimmed) &&
         num.tryParse(trimmed) == null;
     final safe = isFormula ? "'$cleaned" : cleaned;
     return '"${safe.replaceAll('"', '""')}"';
+  }
+
+  /// Generates a formula-injection-safe RFC 4180 CSV inventory report
+  static String generateCsvReport(NetworkAuditResult audit) {
+    final buffer = StringBuffer();
+    buffer.writeln('IP,MAC,Hostname,Vendor,Category,RTT_ms,Score,OpenPorts,Vulnerabilities');
+    final devices = audit.devices.cast<DiscoveredDevice>();
+    for (final dev in devices) {
+      final portsStr = dev.openPorts.map((p) => '${p.port}(${p.serviceName})').join(';');
+      final vulnsStr = dev.vulnerabilities.map((v) => v.id).join(';');
+      buffer.writeln([
+        escapeCsvField(dev.ip),
+        escapeCsvField(dev.macAddress ?? 'N/A'),
+        escapeCsvField(dev.displayName),
+        escapeCsvField(dev.vendor),
+        escapeCsvField(dev.categoryDisplayName),
+        '${dev.responseTimeMs}',
+        '${dev.securityScore}',
+        escapeCsvField(portsStr),
+        escapeCsvField(vulnsStr),
+      ].join(','));
+    }
+    return buffer.toString();
   }
 
   static String escapeMdCell(String s) => s
@@ -261,10 +284,11 @@ class ReportExportService {
     buffer.writeln('.badge-good { background-color: #52796f; }');
     buffer.writeln('.badge-fair { background-color: #c88a2e; }');
     buffer.writeln('.badge-poor { background-color: #d97706; }');
-    buffer.writeln('.badge-critical { background-color: #c53030; }');
+    buffer.writeln('.badge-critical { background-color: #991b1b; }');
     buffer.writeln('.badge-low { background-color: #52796f; }');
     buffer.writeln('.badge-medium { background-color: #d97706; }');
     buffer.writeln('.badge-high { background-color: #c53030; }');
+    buffer.writeln('.badge-info { background-color: #64748b; }');
     buffer.writeln('.bar-row { display: flex; align-items: center; margin-bottom: 8px; font-size: 12px; }');
     buffer.writeln('.bar-label { width: 130px; font-weight: 600; }');
     buffer.writeln('.bar-track { flex-grow: 1; height: 10px; background: #eae2dc; border-radius: 5px; overflow: hidden; margin: 0 10px; }');
@@ -334,9 +358,15 @@ class ReportExportService {
         buffer.writeln('<table>');
         buffer.writeln('<tr><th>Port</th><th>Service &amp; Banner</th><th>Risk / CVSS</th><th>Technical Classification</th></tr>');
         for (final p in dev.openPorts) {
-          final vuln = VulnerabilityDatabase.getVulnerabilityForPort(p.port);
-          final riskName = vuln != null ? vuln.riskLevel.displayName : 'INFO';
-          final rBadge = vuln != null ? 'badge-${vuln.riskLevel.name.toLowerCase()}' : 'badge-low';
+          final rawVuln = VulnerabilityDatabase.getVulnerabilityForPort(p.port);
+          // Only treat entries with penaltyPoints > 0 as security risks (never flag safe 443/22 as LOW!)
+          final vuln =
+              (rawVuln != null && rawVuln.penaltyPoints > 0) ? rawVuln : null;
+          final riskName =
+              vuln != null ? vuln.riskLevel.displayName : (p.isSecure ? 'SAFE' : 'INFO');
+          final rBadge = vuln != null
+              ? 'badge-${vuln.riskLevel.name.toLowerCase()}'
+              : (p.isSecure ? 'badge-excellent' : 'badge-info');
           final cvssText = vuln != null && vuln.cvssScore > 0 ? ' (CVSS ${vuln.cvssScore})' : '';
           final bannerHtml = (p.banner != null && p.banner!.isNotEmpty)
               ? '<br><code style="font-size:11px;color:#6d4c41">${_esc(p.banner!)}</code>'

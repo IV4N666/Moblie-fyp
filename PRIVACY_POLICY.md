@@ -16,12 +16,11 @@ Wi-Fi Security Guardian operates **100% locally on your device**.
 - 所有局域网扫描、安全评分与端侧离线 AI 推理均在您的设备本地完成。
 
 ## 2. Permissions & Purpose / 权限用途说明
-- **Network & Wi-Fi State (`INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`)**: Used solely to discover devices connected to your local private Wi-Fi network via standard LAN protocols (mDNS, SSDP/UPnP, NetBIOS, ICMP, TCP port checks).
-- **Nearby Wi-Fi Devices (`NEARBY_WIFI_DEVICES`, `neverForLocation`)**: Used on Android 13+ for local Wi-Fi device discovery without requesting GPS location access.
+- **Network & Wi-Fi State (`INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`)**: Used solely to discover devices connected to your local private Wi-Fi network via standard LAN protocols (mDNS, SSDP/UPnP, NetBIOS, ICMP, TCP port checks) without requiring GPS location access.
 - **Optional Location (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`)**: Required by Android OS *only* if you choose to display your Wi-Fi SSID name. The app never tracks or stores GPS coordinates. You can decline this permission and still scan your home Wi-Fi normally.
 - **Optional Notifications & Boot Persistence (`POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`)**: Used *only* when you manually enable the Background Anti-Piggybacking Watchdog so Android's `JobScheduler` can alert you locally if a new unfamiliar device joins your saved home Wi-Fi subnet.
 
-- **网络、组播与附近 Wi-Fi 设备权限（含 Android 13+ `NEARBY_WIFI_DEVICES`）**：仅用于在您的家庭局域网内发现已连接设备并检测常见安全配置隐患，不依赖 GPS 定位。
+- **网络与组播状态权限**：仅用于在您的家庭局域网内发现已连接设备并检测常见安全配置隐患，不依赖 GPS 定位。
 - **可选位置权限**：仅受 Android 系统机制要求用于在顶部显示当前 Wi-Fi SSID 名称。本应用绝不获取、记录或上传您的 GPS 位置；即使拒绝此权限，核心安全扫描功能仍可正常使用。
 - **可选通知与开机自启恢复权限**：仅在您主动开启「后台定时防蹭网守护」时生效，用于仅针对已保存的自家 Wi-Fi 网段推送本地新设备提醒。
 

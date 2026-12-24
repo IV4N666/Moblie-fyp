@@ -20,6 +20,7 @@ class HiddenCameraScreen extends StatefulWidget {
 class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
   late HiddenCameraScanReport _report;
   bool _isScanning = false;
+  int _runId = 0;
 
   static const Color primaryWarm = Color(0xFF6D4C41);
   static const Color backgroundWarm = Color(0xFFFAF8F5);
@@ -32,8 +33,25 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
     _report = HiddenCameraService.analyzeFromInventory(widget.currentDevices);
   }
 
+  @override
+  void dispose() {
+    _runId++;
+    super.dispose();
+  }
+
+  String _shortProtocolBadge(DetectedCamera cam, bool isZh) {
+    if (cam.port == 0) return isZh ? '摄像头' : 'Camera';
+    if (cam.port == 554 || cam.port == 8554) return 'RTSP';
+    if (cam.port == 37777) return 'Dahua';
+    if (cam.port == 8000) return 'Hikvision';
+    if (cam.port == 1935) return 'RTMP';
+    if (cam.port == 8081) return 'MJPEG';
+    return cam.protocolName.split(' ').first;
+  }
+
   Future<void> _runDeepCameraScan() async {
     if (_isScanning || widget.currentDevices.isEmpty) return;
+    final runId = ++_runId;
     final isZh = AppSettingsService().isChinese;
     setState(() => _isScanning = true);
 
@@ -48,7 +66,7 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
             await HiddenCameraService.deepScanInventory(widget.currentDevices);
       }
 
-      if (mounted) {
+      if (mounted && runId == _runId) {
         setState(() {
           _report = freshReport;
         });
@@ -67,7 +85,7 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
         );
       }
     } finally {
-      if (mounted) {
+      if (mounted && runId == _runId) {
         setState(() => _isScanning = false);
       }
     }
@@ -367,7 +385,9 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                                             color: textDark),
                                       ),
                                       Text(
-                                        '${cam.ip} • Port ${cam.port} (${cam.vendor})',
+                                        cam.port > 0
+                                            ? '${cam.ip} • Port ${cam.port} (${cam.vendor})'
+                                            : '${cam.ip} • ${isZh ? "云端摄像头" : "Cloud Camera"} (${cam.vendor})',
                                         style: TextStyle(
                                             fontSize: 12,
                                             color: Colors.grey.shade600),
@@ -383,7 +403,7 @@ class _HiddenCameraScreenState extends State<HiddenCameraScreen> {
                                     borderRadius: BorderRadius.circular(8),
                                   ),
                                   child: Text(
-                                    cam.protocolName.split(' ').first,
+                                    _shortProtocolBadge(cam, isZh),
                                     style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.bold,

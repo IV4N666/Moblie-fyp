@@ -219,10 +219,9 @@ class LocalAiForest {
             final seenInTree = <int>{};
             for (final (featIdx, wentRight) in pathSplits) {
               if (featIdx == 0 || featIdx == 13 || featIdx == 16) continue;
-              if (!seenInTree.add(featIdx)) continue;
               final isProtective = featIdx == 7 || featIdx == 17;
               final triggersRisk = isProtective ? !wentRight : wentRight;
-              if (triggersRisk) {
+              if (triggersRisk && seenInTree.add(featIdx)) {
                 driverWeights[featIdx] =
                     (driverWeights[featIdx] ?? 0.0) + leafRisk;
               }

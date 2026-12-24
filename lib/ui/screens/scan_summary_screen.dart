@@ -63,7 +63,7 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
       final nextAudit = SecurityScoringService.evaluateNetworkHealth(
         subnet: ctx?.subnetPrefix ?? _auditResult.subnet,
         localIp: ctx?.localIp ?? _auditResult.localIp,
-        gatewayIp: ctx?.gatewayIp ?? _auditResult.gatewayIp,
+        gatewayIp: ctx?.gatewayIp ?? _auditResult.gatewayIp ?? '${_auditResult.subnet}.1',
         wifiSsid: widget.isDemoMode
             ? 'Demo-SmartHome-WiFi'
             : (ctx?.wifiSsid ?? _auditResult.wifiSsid ?? 'Home Wi-Fi'),
@@ -346,6 +346,7 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
                         builder: (_) => DeviceDetailScreen(
                           device: dev,
                           gatewayIp: widget.networkContext?.gatewayIp,
+                          localIp: widget.networkContext?.localIp,
                           isDemoMode: widget.isDemoMode,
                           onDeviceUpdated: _onLocalDeviceUpdated,
                         ),
@@ -511,7 +512,7 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
                   final nextAudit = SecurityScoringService.evaluateNetworkHealth(
                     subnet: ctx?.subnetPrefix ?? _auditResult.subnet,
                     localIp: ctx?.localIp ?? _auditResult.localIp,
-                    gatewayIp: ctx?.gatewayIp ?? _auditResult.gatewayIp,
+                    gatewayIp: ctx?.gatewayIp ?? _auditResult.gatewayIp ?? '${_auditResult.subnet}.1',
                     wifiSsid: widget.isDemoMode
                         ? 'Demo-SmartHome-WiFi'
                         : (ctx?.wifiSsid ?? _auditResult.wifiSsid ?? 'Home Wi-Fi'),

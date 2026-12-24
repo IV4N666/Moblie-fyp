@@ -3,9 +3,9 @@ import 'package:flutter/services.dart';
 import 'services/local_ai_service.dart';
 import 'ui/screens/dashboard_screen.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  LocalAiForest.load();
+  await LocalAiForest.load();
   
   // Clean, soft status bar
   SystemChrome.setSystemUIOverlayStyle(

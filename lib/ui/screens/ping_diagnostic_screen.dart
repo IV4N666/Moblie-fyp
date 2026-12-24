@@ -1,4 +1,4 @@
-import 'dart:async';
+import 'dart:math';
 import 'package:flutter/material.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/network_info_service.dart';
@@ -43,6 +43,7 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
   }
 
   Future<void> _startPing() async {
+    if (_isRunning) return;
     final isZh = AppSettingsService().isChinese;
     final host = NetworkInfoService.normalizeTargetHost(_hostController.text);
     if (host == null) {
@@ -66,10 +67,18 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
       );
       return;
     }
+
+    final runId = ++_runId;
+    setState(() {
+      _isRunning = true;
+      _samples.clear();
+    });
+
     final resolvedAddr =
         await NetworkInfoService.resolveAllowedLocalTarget(host);
-    if (!mounted) return;
+    if (!mounted || runId != _runId) return;
     if (resolvedAddr == null) {
+      setState(() => _isRunning = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(isZh
@@ -81,12 +90,6 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
       return;
     }
     _hostController.text = host;
-
-    final runId = ++_runId;
-    setState(() {
-      _isRunning = true;
-      _samples.clear();
-    });
 
     for (int i = 1; i <= _totalCount; i++) {
       if (!mounted || runId != _runId) break;
@@ -103,13 +106,15 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
       setState(() {
         _samples.add(sample);
       });
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-        );
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollController.hasClients) {
+          _scrollController.animateTo(
+            _scrollController.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+          );
+        }
+      });
 
       await Future.delayed(const Duration(milliseconds: 300));
     }
@@ -145,10 +150,13 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
         elevation: 0,
         iconTheme: const IconThemeData(color: primaryWarm),
       ),
-      body: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        child: Column(
-          children: [
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final logHeight = max(200.0, constraints.maxHeight - 250.0);
+          return SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Column(
+              children: [
             // Controls Card
             Container(
               padding: const EdgeInsets.all(16),
@@ -252,7 +260,8 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
             ],
 
             // Live Log Stream
-            Expanded(
+            SizedBox(
+              height: logHeight,
               child: Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -331,6 +340,8 @@ class _PingDiagnosticScreenState extends State<PingDiagnosticScreen> {
             ),
           ],
         ),
+          );
+        },
       ),
     );
   }

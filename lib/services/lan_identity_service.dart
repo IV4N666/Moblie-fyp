@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'network_info_service.dart';
 
@@ -12,6 +13,7 @@ class HostIdentityHint {
   String? model;
   String? macAddress;
   int? ttl;             // ICMP IP TTL (65..128 = Windows NT, <=64 = iOS/Android/Linux/macOS)
+  final Set<int> openUdpPorts = <int>{}; // Real UDP ports confirmed open in Phase 0 (1900, 5353, 5683)
 
   String? get bestName {
     for (final candidate in [explicitName, friendlyName, hostname, model]) {
@@ -29,6 +31,7 @@ class HostIdentityHint {
     model ??= other.model;
     macAddress ??= other.macAddress;
     ttl ??= other.ttl;
+    openUdpPorts.addAll(other.openUdpPorts);
   }
 }
 
@@ -382,6 +385,7 @@ class LanIdentityService {
 
   static String? parseDnsPtrResponse(Uint8List data) {
     if (data.length < 12) return null;
+    if ((data[2] & 0x80) == 0) return null; // Ignore DNS/mDNS queries (QR bit must be 1)
     final qdCount = (data[4] << 8) | data[5];
     final anCount = (data[6] << 8) | data[7];
     if (anCount == 0) return null;
@@ -499,10 +503,14 @@ class LanIdentityService {
   static List<String> _extractMdnsMetadata(Uint8List data, HostIdentityHint hint) {
     final discoveredServiceTypes = <String>[];
     if (data.length < 12) return discoveredServiceTypes;
+    if ((data[2] & 0x80) == 0) return discoveredServiceTypes; // Only parse responses (QR == 1)
     final qdCount = (data[4] << 8) | data[5];
     final totalRr = ((data[6] << 8) | data[7]) +
         ((data[8] << 8) | data[9]) +
         ((data[10] << 8) | data[11]);
+    if (totalRr > 0) {
+      hint.openUdpPorts.add(5353);
+    }
 
     int offset = 12;
     for (int q = 0; q < qdCount; q++) {
@@ -592,6 +600,7 @@ class LanIdentityService {
             if (!acceptIp(ip)) return;
 
             final hint = ensure(ip);
+            hint.openUdpPorts.add(1900);
             final text = utf8.decode(dg.data, allowMalformed: true);
             for (final line in text.split(RegExp(r'\r?\n'))) {
               final lower = line.toLowerCase();
@@ -786,10 +795,12 @@ class LanIdentityService {
       final req =
           await client.getUrl(uri).timeout(const Duration(milliseconds: 300));
       final resp = await req.close().timeout(const Duration(milliseconds: 350));
-      final body = await resp
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(milliseconds: 350));
+      final bytes = <int>[];
+      await for (final chunk in resp.timeout(const Duration(milliseconds: 350))) {
+        bytes.addAll(chunk);
+        if (bytes.length > 8192) break;
+      }
+      final body = utf8.decode(bytes, allowMalformed: true);
       final map = jsonDecode(body) as Map<String, dynamic>;
       final name = cleanHostname(map['name']?.toString());
       final mac = cleanMacAddress(map['mac_address']?.toString());
@@ -871,8 +882,7 @@ class LanIdentityService {
 
   static Future<String?> _fetchHttpTitle(String ip, int port) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(milliseconds: 320)
-      ..badCertificateCallback = (_, __, ___) => true;
+      ..connectionTimeout = const Duration(milliseconds: 320);
     try {
       final html =
           await _fetchHttpPageBody(client, Uri.parse('http://$ip:$port/'));
@@ -907,8 +917,14 @@ class LanIdentityService {
       );
       final subject = sock.peerCertificate?.subject ?? '';
       if (subject.isEmpty) return null;
-      final cn = RegExp(r'CN=([^/,]+)').firstMatch(subject)?.group(1)?.trim();
-      final org = RegExp(r'O=([^/,]+)').firstMatch(subject)?.group(1)?.trim();
+      final cn = RegExp(r'(?:^|[/,])\s*CN=([^/,]+)')
+          .firstMatch(subject)
+          ?.group(1)
+          ?.trim();
+      final org = RegExp(r'(?:^|[/,])\s*O=([^/,]+)')
+          .firstMatch(subject)
+          ?.group(1)
+          ?.trim();
       String? validModel;
       if (cn != null &&
           !cn.startsWith('*') &&
@@ -1078,20 +1094,26 @@ class LanIdentityService {
     0x2d, 0x6b, 0x6e, 0x6f, 0x77, 0x6e, 0x04, 0x63, 0x6f, 0x72, 0x65,
   ]);
 
-  static const String wsDiscoveryProbeXml =
-      '<?xml version="1.0" encoding="utf-8"?>'
-      '<Envelope xmlns:tds="http://www.onvif.org/ver10/device/wsdl" '
-      'xmlns="http://www.w3.org/2003/05/soap-envelope">'
-      '<Header>'
-      '<wsa:MessageID xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
-      'uuid:6c8b6d5a-1d2e-4f8a-9b3c-112233445566</wsa:MessageID>'
-      '<wsa:To xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
-      'urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>'
-      '<wsa:Action xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
-      'http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>'
-      '</Header><Body>'
-      '<Probe xmlns="http://schemas.xmlsoap.org/ws/2005/04/discovery"><Types /></Probe>'
-      '</Body></Envelope>';
+  static String buildWsDiscoveryProbeXml() {
+    final rng = Random();
+    String hex(int n) => List.generate(
+            n, (_) => rng.nextInt(16).toRadixString(16))
+        .join();
+    final msgId = 'uuid:${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}';
+    return '<?xml version="1.0" encoding="utf-8"?>'
+        '<Envelope xmlns:tds="http://www.onvif.org/ver10/device/wsdl" '
+        'xmlns="http://www.w3.org/2003/05/soap-envelope">'
+        '<Header>'
+        '<wsa:MessageID xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
+        '$msgId</wsa:MessageID>'
+        '<wsa:To xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
+        'urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>'
+        '<wsa:Action xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">'
+        'http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>'
+        '</Header><Body>'
+        '<Probe xmlns="http://schemas.xmlsoap.org/ws/2005/04/discovery"><Types /></Probe>'
+        '</Body></Envelope>';
+  }
 
   static HostIdentityHint? parseMiioResponse(Uint8List data) {
     if (data.length < 32 || data[0] != 0x21 || data[1] != 0x31) return null;
@@ -1155,6 +1177,12 @@ class LanIdentityService {
       return HostIdentityHint()
         ..explicitName = name
         ..model = name ?? 'ONVIF IP Camera';
+    }
+    final lowerXml = xml.toLowerCase();
+    if (lowerXml.contains('printdevicetype') ||
+        lowerXml.contains('wprt:') ||
+        lowerXml.contains(':printer')) {
+      return HostIdentityHint()..model = 'Network WSD Printer';
     }
     return HostIdentityHint()
       ..vendor = 'Microsoft Windows PC'
@@ -1233,8 +1261,9 @@ class LanIdentityService {
             } else if (p == 137) {
               final nb = parseNetBiosResponse(dg.data);
               if (nb != null) hint.mergeFrom(nb);
-            } else if (p == 5683) {
-              hint.model ??= 'CoAP / Shelly IoT Device';
+            } else if (p == 5683 && dg.data.length >= 4 && ((dg.data[0] >> 6) & 0x03) == 1) {
+              hint.openUdpPorts.add(5683);
+              hint.model ??= 'CoAP IoT Device';
             }
           } catch (_) {}
         },
@@ -1275,11 +1304,12 @@ class LanIdentityService {
       final globalBcast = InternetAddress('255.255.255.255');
       final wsdMcast = InternetAddress('239.255.255.250');
       final coapMcast = InternetAddress('224.0.1.187');
-      final wsdBytes = utf8.encode(wsDiscoveryProbeXml);
       final wizBytes =
           utf8.encode('{"method":"getSystemConfig","params":{}}');
 
       void sendAllProbes() {
+        // Fresh random MessageID per wave so compliant Windows/ONVIF stacks don't deduplicate Wave 2
+        final wsdBytes = utf8.encode(buildWsDiscoveryProbeXml());
         for (final target in [subnetBcast, globalBcast]) {
           try {
             sock?.send(miioHelloPacket, target, 54321);

@@ -102,7 +102,15 @@ class HistoryService {
   final Map<String, String> _customAliases = {};
   final Set<String> _trustedIps = {};
   final Map<String, Set<int>> _completedSteps = {};
+  final Map<String, Set<int>> _demoCompletedSteps = {};
   final Map<String, KnownDeviceSnapshot> _knownBaseline = {};
+
+  /// Only explicitly trusted or already-baselined IPs (never untrusted NEW strangers).
+  Set<String> get knownSafeIps => {..._trustedIps, ..._knownBaseline.keys};
+
+  void clearDemoState() {
+    _demoCompletedSteps.clear();
+  }
 
   List<AuditHistoryEntry> get history => List.unmodifiable(_history);
 
@@ -209,7 +217,7 @@ class HistoryService {
         insecurePorts:
             dev.openPorts.where((p) => !p.isSecure).map((p) => p.port).toList(),
         lastSeen: now,
-        macAddress: dev.macAddress,
+        macAddress: dev.macAddress ?? _knownBaseline[dev.ip]?.macAddress,
       );
     }
     _saveToDisk();
@@ -220,21 +228,33 @@ class HistoryService {
   }
 
   void setCustomAlias(String ip, String alias) {
-    if (alias.trim().isEmpty) {
+    final clean = alias.trim();
+    if (clean.isEmpty) {
       _customAliases.remove(ip);
     } else {
-      _customAliases[ip] = alias.trim();
+      _customAliases[ip] = clean.length > 48 ? clean.substring(0, 48) : clean;
     }
     _saveToDisk();
   }
 
   String? getCustomAlias(String ip) => _customAliases[ip];
 
-  void setDeviceTrusted(String ip, bool isTrusted) {
+  void setDeviceTrusted(String ip, bool isTrusted, {String? macAddress}) {
     if (isTrusted) {
       _trustedIps.add(ip);
+      final prev = _knownBaseline[ip];
+      if (prev != null && macAddress != null && macAddress.isNotEmpty) {
+        _knownBaseline[ip] = KnownDeviceSnapshot(
+          ip: prev.ip,
+          displayName: prev.displayName,
+          insecurePorts: prev.insecurePorts,
+          lastSeen: DateTime.now(),
+          macAddress: macAddress,
+        );
+      }
     } else {
       _trustedIps.remove(ip);
+      _knownBaseline.remove(ip);
     }
     _saveToDisk();
   }
@@ -243,27 +263,38 @@ class HistoryService {
 
   String _stepKey(String ip, String vulnId) => '$ip|$vulnId';
 
-  Set<int> getCompletedSteps(String? ip, String vulnId) {
+  Set<int> getCompletedSteps(String? ip, String vulnId, {bool isDemo = false}) {
     if (ip == null || ip.isEmpty) return <int>{};
-    return Set<int>.from(_completedSteps[_stepKey(ip, vulnId)] ?? const <int>{});
+    final store = isDemo ? _demoCompletedSteps : _completedSteps;
+    return Set<int>.from(store[_stepKey(ip, vulnId)] ?? const <int>{});
   }
 
-  void toggleFixStep(String? ip, String vulnId, int stepIndex) {
-    if (ip == null || ip.isEmpty) return;
-    final current = _completedSteps.putIfAbsent(_stepKey(ip, vulnId), () => <int>{});
+  void toggleFixStep(String? ip, String vulnId, int stepIndex,
+      {bool isDemo = false}) {
+    if (ip == null || ip.isEmpty || stepIndex < 0) return;
+    final store = isDemo ? _demoCompletedSteps : _completedSteps;
+    final current = store.putIfAbsent(_stepKey(ip, vulnId), () => <int>{});
     if (current.contains(stepIndex)) {
       current.remove(stepIndex);
     } else {
       current.add(stepIndex);
     }
-    _saveToDisk();
+    if (!isDemo) {
+      _saveToDisk();
+    }
   }
 
   bool isVulnerabilityChecklistComplete(
-      String? ip, String vulnId, int totalSteps) {
+      String? ip, String vulnId, int totalSteps,
+      {bool isDemo = false}) {
     if (ip == null || ip.isEmpty || totalSteps <= 0) return false;
-    final done = _completedSteps[_stepKey(ip, vulnId)];
-    return done != null && done.length >= totalSteps;
+    final store = isDemo ? _demoCompletedSteps : _completedSteps;
+    final done = store[_stepKey(ip, vulnId)];
+    if (done == null) return false;
+    for (int i = 0; i < totalSteps; i++) {
+      if (!done.contains(i)) return false;
+    }
+    return true;
   }
 
   void _loadFromDisk() {
