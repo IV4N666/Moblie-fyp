@@ -934,6 +934,92 @@ void main() {
     expect(cleanCamPred.anomalyScore, lessThan(0.15));
   });
 
+  test('Phase B: per-network bucket isolation, atomic persistence, v1 migration & corrupt JSON recovery', () async {
+    final tmpDir = Directory.systemTemp.createTempSync('wg_phase_b_test_');
+    AppStoragePaths.setDirectoryForTesting(tmpDir);
+    addTearDown(() async {
+      await HistoryService().flushForTesting();
+      await AppSettingsService().flushForTesting();
+      HistoryService().resetBaselineForTesting(resetAllBuckets: true);
+      AppStoragePaths.setDirectoryForTesting(null);
+      try {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    // 1. NetworkContext.networkKey isolates SSIDs on identical 192.168.1.0/24 subnets
+    final homeNet = NetworkContext(
+      localIp: '192.168.1.25',
+      subnetPrefix: '192.168.1',
+      gatewayIp: '192.168.1.1',
+      wifiSsid: 'Home-5G',
+    );
+    final hotelNet = NetworkContext(
+      localIp: '192.168.1.40',
+      subnetPrefix: '192.168.1',
+      gatewayIp: '192.168.1.1',
+      wifiSsid: 'Hotel-Guest',
+    );
+    final genericNet = NetworkContext(
+      localIp: '192.168.0.10',
+      subnetPrefix: '192.168.0',
+      gatewayIp: '192.168.0.1',
+      wifiSsid: 'Home Wi-Fi',
+    );
+    expect(homeNet.networkKey, 'home-5g|192.168.1.0/24');
+    expect(hotelNet.networkKey, 'hotel-guest|192.168.1.0/24');
+    expect(genericNet.networkKey, 'subnet|192.168.0.0/24');
+
+    // 2. Per-network isolation prevents hotel 192.168.1.10 from inheriting home alias/trust/baseline
+    final hist = HistoryService()..resetBaselineForTesting(resetAllBuckets: true);
+    hist.setActiveNetworkKey(homeNet.networkKey);
+    hist.setCustomAlias('192.168.1.10', 'Mom Phone');
+    hist.setDeviceTrusted('192.168.1.10', true);
+    const homeDev = DiscoveredDevice(
+      ip: '192.168.1.10',
+      hostname: 'iPhone',
+      openPorts: [],
+      vulnerabilities: [],
+    );
+    expect(hist.evaluateAndUpdateBaseline(const [homeDev]).isFirstBaseline, isTrue);
+    await hist.flushForTesting();
+
+    hist.setActiveNetworkKey(hotelNet.networkKey);
+    expect(hist.getCustomAlias('192.168.1.10'), isNull);
+    expect(hist.isDeviceTrusted('192.168.1.10'), isFalse);
+    expect(hist.knownSafeIps, isEmpty);
+    expect(hist.evaluateAndUpdateBaseline(const [homeDev]).isFirstBaseline, isTrue);
+
+    // 3. Reload from atomic disk JSON restores home bucket cleanly
+    hist.reloadFromDisk();
+    hist.setActiveNetworkKey(homeNet.networkKey);
+    expect(hist.getCustomAlias('192.168.1.10'), 'Mom Phone');
+    expect(hist.isDeviceTrusted('192.168.1.10'), isTrue);
+
+    // 4. Legacy v1 flat schema seamlessly migrates into first real Wi-Fi network
+    final histFile = AppStoragePaths.fileFor('guardian_history.json');
+    histFile.writeAsStringSync(
+      '{"aliases":{"192.168.0.5":"Living TV"},"trusted":["192.168.0.5"],"history":[]}',
+    );
+    hist.resetBaselineForTesting(resetAllBuckets: true);
+    hist.reloadFromDisk();
+    hist.setActiveNetworkKey('family-mesh|192.168.0.0/24');
+    expect(hist.getCustomAlias('192.168.0.5'), 'Living TV');
+    expect(hist.isDeviceTrusted('192.168.0.5'), isTrue);
+
+    // 5. Corrupt / truncated JSON recovers gracefully without throwing
+    histFile.writeAsStringSync('{corrupt truncated json');
+    hist.reloadFromDisk();
+    expect(hist.history, isEmpty);
+    expect(hist.getCustomAlias('192.168.0.5'), isNull);
+
+    final settingsFile = AppStoragePaths.fileFor('guardian_settings.json');
+    settingsFile.writeAsStringSync('{not valid json');
+    final settings = AppSettingsService()..reloadFromDisk();
+    expect(settings.mode, AppOperationMode.normal);
+    expect(settings.portScanTimeoutMs, 320);
+  });
+
   testWidgets('end-to-end Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {
     AppSettingsService().resetForTesting(isChinese: false, mode: AppOperationMode.normal);
     tester.view.physicalSize = const Size(1080, 2400);

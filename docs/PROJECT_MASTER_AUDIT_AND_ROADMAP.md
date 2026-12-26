@@ -344,11 +344,11 @@ flowchart LR
 - [x] **修复 AI v2.0 两大训练捷径 + XAI `seenInTree` Bug**：`LocalAiForest` 修复 `seenInTree` 顺序并在 `main.dart` 启动预加载；升级 Colab 训练管线至 **v2.1**（N=14,000，消除 `has_printer_or_media` 与 `insecure_ratio <= 0.167` 捷径、对齐 CVSS `2.5–6.6` 边界、消除 `rtt_ms_capped` 漂移、11 场景回归校验）
 - [x] **修复高频 UI 坑**：`DashboardScreen` 动态筛选归零自动回退 `all` 且高危未命名设备也显示 `备注` 入口；安全释放两个 `TextEditingController`；`PingDiagnosticScreen` 键盘可滚动 + 防重入；`AnomalyDetectionScreen` 卡片可点进设备详情并修复无规则高危自相矛盾文案；`VulnerabilityCard` 仅对 HTTP/HTTPS 端口显示后台网址按钮；`ReportModal` 新增 CSV 导出与缓存 + `Timer` 清理；去除 `**主 Wi-Fi**` 星号与 `Port 0 / Smart` 异常显示；HTML 报告不再将 `443/22` 标成 `LOW`；补齐 Phase A 全套自动化回归测试
 
-### Phase B：商店发布合规与工程基建（1–2 天）
-- [ ] 将 `applicationId` 从 `com.example.wifi_guardian_app` 更换为自有包名（如 `com.iv4n6hub.wifiguardian`）
-- [ ] 提交完整 `android/` Gradle 文件、`analysis_options.yaml`、`pubspec.lock`，配置 GitHub Secrets 正式 Keystore 签名与 R8 混淆，移除 CI 的 `flutter create --overwrite` 与 `--no-tree-shake-icons`
-- [ ] 修正透明前景自适应图标，增加定位权限前置说明弹窗（注：`NEARBY_WIFI_DEVICES` 与 `usesCleartextTraffic` 已在 Phase A 提前清理完毕）
-- [ ] 替换 `resolveAppStorageFile` 为 `path_provider` + `shared_preferences` + 异步原子写入，按 `networkKey` 分桶防跨网污染
+### Phase B：商店发布合规与工程基建（✅ 2026-12-26 已全部完成）
+- [x] 将 `applicationId` 与 Kotlin 包名从 `com.example.wifi_guardian_app` 更换为自有生产包名 **`com.ivan.wifi_guardian_app`**（并保留 CI 仅打包 `com/ivan` 防重名）
+- [x] 提交 `analysis_options.yaml` 与 `android/app/proguard-rules.pro`；CI 支持通过 GitHub Secrets（`ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`）自动启用正式 Play Store Release Keystore 签名与 R8 混淆压缩；移除 `--no-tree-shake-icons` 显著缩减 APK/AAB 体积；同步 Release 说明至 AI v2.1
+- [x] 在 CI 图标生成前自动对 `app_icon_foreground.png` 执行四角洪泛透明化（保留盾牌内部白色 Wi-Fi 图标 100% 不透明），彻底解决自适应图标白底裁切问题；在 `DashboardScreen` 新增符合 Google Play 规范的定位权限前置大白话说明弹窗（同时为授权声明弹窗补 `scrollable: true`）
+- [x] 升级持久化存储为 `AppStoragePaths`（Android 原生 `Context.getFilesDir()` + 自动迁移旧 `app_flutter/` 文件、桌面端私有目录告别 `/tmp`、队列化异步原子 `.tmp -> rename` 写盘 + 损坏 JSON 自恢复），并在 `HistoryService` 实现按 `NetworkContext.networkKey`（SSID + CIDR）分桶隔离防酒店/家庭跨网污染 + 补齐 Phase B 全套回归测试
 
 ### Phase C：普通人 UX 极简重构与 100% 双语（3–5 天）
 - [ ] 拆解 `dashboard_screen.dart` → `ScanController` + 3-Tab 导航壳 + 精简 AppBar（48dp 无障碍触控）+ 5 个高频 Chip

@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import '../models/device_model.dart';
 import 'app_settings_service.dart';
 
@@ -91,6 +91,85 @@ class ScanDiffResult {
   bool get hasNewStrangers => newUntrustedIps.isNotEmpty;
 }
 
+class _NetworkBucket {
+  final Map<String, String> customAliases = {};
+  final Set<String> trustedIps = {};
+  final Map<String, Set<int>> completedSteps = {};
+  final Map<String, KnownDeviceSnapshot> knownBaseline = {};
+
+  bool get isEmpty =>
+      customAliases.isEmpty &&
+      trustedIps.isEmpty &&
+      completedSteps.isEmpty &&
+      knownBaseline.isEmpty;
+
+  Map<String, dynamic> toJson() {
+    final stepsJson = <String, List<int>>{};
+    completedSteps.forEach((k, v) {
+      if (v.isNotEmpty) stepsJson[k] = v.toList()..sort();
+    });
+    final baselineJson = <String, dynamic>{};
+    knownBaseline.forEach((k, v) {
+      baselineJson[k] = v.toJson();
+    });
+    return {
+      'aliases': customAliases,
+      'trusted': trustedIps.toList(),
+      'completedSteps': stepsJson,
+      'knownBaseline': baselineJson,
+    };
+  }
+
+  static _NetworkBucket fromJson(Map<String, dynamic> data) {
+    final bucket = _NetworkBucket();
+    try {
+      final aliases = data['aliases'];
+      if (aliases is Map) {
+        aliases.forEach((k, v) {
+          bucket.customAliases[k.toString()] = v.toString();
+        });
+      }
+    } catch (_) {}
+
+    try {
+      final trusted = data['trusted'];
+      if (trusted is List) {
+        bucket.trustedIps.addAll(trusted.map((e) => e.toString()));
+      }
+    } catch (_) {}
+
+    try {
+      final steps = data['completedSteps'];
+      if (steps is Map) {
+        steps.forEach((k, v) {
+          if (v is List) {
+            bucket.completedSteps[k.toString()] = v
+                .map((item) => int.tryParse(item.toString()))
+                .whereType<int>()
+                .toSet();
+          }
+        });
+      }
+    } catch (_) {}
+
+    try {
+      final baseline = data['knownBaseline'];
+      if (baseline is Map) {
+        baseline.forEach((k, v) {
+          if (v is Map<String, dynamic>) {
+            try {
+              final snap = KnownDeviceSnapshot.fromJson(v);
+              if (snap.ip.isNotEmpty) bucket.knownBaseline[k.toString()] = snap;
+            } catch (_) {}
+          }
+        });
+      }
+    } catch (_) {}
+
+    return bucket;
+  }
+}
+
 class HistoryService {
   static final HistoryService _instance = HistoryService._internal();
   factory HistoryService() => _instance;
@@ -98,19 +177,55 @@ class HistoryService {
     _loadFromDisk();
   }
 
-  final List<AuditHistoryEntry> _history = [];
-  final Map<String, String> _customAliases = {};
-  final Set<String> _trustedIps = {};
-  final Map<String, Set<int>> _completedSteps = {};
-  final Map<String, Set<int>> _demoCompletedSteps = {};
-  final Map<String, KnownDeviceSnapshot> _knownBaseline = {};
+  static const String _storageFile = 'guardian_history.json';
+  static const String _defaultBucketKey = 'default';
 
-  /// Only explicitly trusted or already-baselined IPs (never untrusted NEW strangers).
-  Set<String> get knownSafeIps => {..._trustedIps, ..._knownBaseline.keys};
+  final List<AuditHistoryEntry> _history = [];
+  final Map<String, _NetworkBucket> _buckets = {};
+  final Map<String, Set<int>> _demoCompletedSteps = {};
+  String _activeNetworkKey = _defaultBucketKey;
+
+  String get activeNetworkKey => _activeNetworkKey;
+
+  _NetworkBucket get _bucket =>
+      _buckets.putIfAbsent(_activeNetworkKey, () => _NetworkBucket());
+
+  /// Switches active isolation bucket (e.g. "home-5g|192.168.0.0/24") so hotel/office
+  /// networks sharing 192.168.1.0/24 never inherit or corrupt your home whitelist & aliases.
+  void setActiveNetworkKey(String networkKey) {
+    final clean = networkKey.trim().toLowerCase();
+    final nextKey = clean.isEmpty ? _defaultBucketKey : clean;
+    if (nextKey == _activeNetworkKey) return;
+
+    // Seamless v1 -> v2 upgrade: if only a legacy 'default' bucket exists, carry it
+    // into the first real Wi-Fi network activated after upgrade.
+    if (nextKey != _defaultBucketKey &&
+        _buckets.length == 1 &&
+        _buckets.containsKey(_defaultBucketKey) &&
+        !_buckets[_defaultBucketKey]!.isEmpty) {
+      _buckets[nextKey] = _buckets.remove(_defaultBucketKey)!;
+      _activeNetworkKey = nextKey;
+      _saveToDisk();
+      return;
+    }
+
+    _activeNetworkKey = nextKey;
+    _buckets.putIfAbsent(nextKey, () => _NetworkBucket());
+  }
+
+  /// Only explicitly trusted or already-baselined IPs in the active network (never untrusted NEW strangers).
+  Set<String> get knownSafeIps =>
+      {..._bucket.trustedIps, ..._bucket.knownBaseline.keys};
 
   void clearDemoState() {
     _demoCompletedSteps.clear();
   }
+
+  void reloadFromDisk() {
+    _loadFromDisk();
+  }
+
+  Future<void> flushForTesting() => AppStoragePaths.flush(_storageFile);
 
   List<AuditHistoryEntry> get history => List.unmodifiable(_history);
 
@@ -139,12 +254,13 @@ class HistoryService {
     _saveToDisk();
   }
 
-  /// Compares current scan against saved home baseline to flag newly joined strangers & newly opened risky ports
+  /// Compares current scan against saved active-network baseline to flag strangers & newly opened risky ports
   ScanDiffResult evaluateAndUpdateBaseline(
     List<DiscoveredDevice> currentDevices, {
     bool persistUpdate = true,
   }) {
-    final isFirst = _knownBaseline.isEmpty;
+    final bucket = _bucket;
+    final isFirst = bucket.knownBaseline.isEmpty;
     final currentIps = currentDevices.map((d) => d.ip).toSet();
     final newUntrusted = <String>{};
     final offlineNames = <String>[];
@@ -152,8 +268,9 @@ class HistoryService {
 
     if (!isFirst) {
       for (final dev in currentDevices) {
-        final prev = _knownBaseline[dev.ip];
-        final isExplicitlyTrusted = dev.isTrusted || _trustedIps.contains(dev.ip);
+        final prev = bucket.knownBaseline[dev.ip];
+        final isExplicitlyTrusted =
+            dev.isTrusted || bucket.trustedIps.contains(dev.ip);
         final macChanged = prev != null &&
             prev.macAddress != null &&
             prev.macAddress!.isNotEmpty &&
@@ -175,7 +292,7 @@ class HistoryService {
         }
       }
 
-      for (final entry in _knownBaseline.values) {
+      for (final entry in bucket.knownBaseline.values) {
         if (!currentIps.contains(entry.ip)) {
           offlineNames.add('${entry.displayName} (${entry.ip})');
         }
@@ -187,13 +304,13 @@ class HistoryService {
       for (final dev in currentDevices) {
         // Never auto-promote untrusted strangers into the permanent home baseline
         if (newUntrusted.contains(dev.ip)) continue;
-        _knownBaseline[dev.ip] = KnownDeviceSnapshot(
+        bucket.knownBaseline[dev.ip] = KnownDeviceSnapshot(
           ip: dev.ip,
           displayName: dev.displayName,
           insecurePorts:
               dev.openPorts.where((p) => !p.isSecure).map((p) => p.port).toList(),
           lastSeen: now,
-          macAddress: dev.macAddress ?? _knownBaseline[dev.ip]?.macAddress,
+          macAddress: dev.macAddress ?? bucket.knownBaseline[dev.ip]?.macAddress,
         );
       }
       _saveToDisk();
@@ -208,43 +325,53 @@ class HistoryService {
   }
 
   void trustAllDevices(List<DiscoveredDevice> devices) {
+    final bucket = _bucket;
     final now = DateTime.now();
     for (final dev in devices) {
-      _trustedIps.add(dev.ip);
-      _knownBaseline[dev.ip] = KnownDeviceSnapshot(
+      bucket.trustedIps.add(dev.ip);
+      bucket.knownBaseline[dev.ip] = KnownDeviceSnapshot(
         ip: dev.ip,
         displayName: dev.displayName,
         insecurePorts:
             dev.openPorts.where((p) => !p.isSecure).map((p) => p.port).toList(),
         lastSeen: now,
-        macAddress: dev.macAddress ?? _knownBaseline[dev.ip]?.macAddress,
+        macAddress: dev.macAddress ?? bucket.knownBaseline[dev.ip]?.macAddress,
       );
     }
     _saveToDisk();
   }
 
-  void resetBaselineForTesting() {
-    _knownBaseline.clear();
+  void resetBaselineForTesting({bool resetAllBuckets = false}) {
+    if (resetAllBuckets) {
+      _buckets.clear();
+      _history.clear();
+      _demoCompletedSteps.clear();
+      _activeNetworkKey = _defaultBucketKey;
+    } else {
+      _bucket.knownBaseline.clear();
+    }
   }
 
   void setCustomAlias(String ip, String alias) {
     final clean = alias.trim();
     if (clean.isEmpty) {
-      _customAliases.remove(ip);
+      _bucket.customAliases.remove(ip);
     } else {
-      _customAliases[ip] = clean.length > 48 ? clean.substring(0, 48) : clean;
+      _bucket.customAliases[ip] =
+          clean.length > 48 ? clean.substring(0, 48) : clean;
     }
     _saveToDisk();
   }
 
-  String? getCustomAlias(String ip) => _customAliases[ip];
+  String? getCustomAlias(String ip) => _bucket.customAliases[ip];
 
   void setDeviceTrusted(String ip, bool isTrusted, {String? macAddress}) {
+    final bucket = _bucket;
     if (isTrusted) {
-      _trustedIps.add(ip);
-      final prev = _knownBaseline[ip];
+      bucket.trustedIps.add(ip);
+      final prev = bucket.knownBaseline[ip];
       if (prev != null && macAddress != null && macAddress.isNotEmpty) {
-        _knownBaseline[ip] = KnownDeviceSnapshot(
+        bucket.knownBaseline[ip] = KnownDeviceSnapshot(
           ip: prev.ip,
           displayName: prev.displayName,
           insecurePorts: prev.insecurePorts,
@@ -253,26 +380,26 @@ class HistoryService {
         );
       }
     } else {
-      _trustedIps.remove(ip);
-      _knownBaseline.remove(ip);
+      bucket.trustedIps.remove(ip);
+      bucket.knownBaseline.remove(ip);
     }
     _saveToDisk();
   }
 
-  bool isDeviceTrusted(String ip) => _trustedIps.contains(ip);
+  bool isDeviceTrusted(String ip) => _bucket.trustedIps.contains(ip);
 
   String _stepKey(String ip, String vulnId) => '$ip|$vulnId';
 
   Set<int> getCompletedSteps(String? ip, String vulnId, {bool isDemo = false}) {
     if (ip == null || ip.isEmpty) return <int>{};
-    final store = isDemo ? _demoCompletedSteps : _completedSteps;
+    final store = isDemo ? _demoCompletedSteps : _bucket.completedSteps;
     return Set<int>.from(store[_stepKey(ip, vulnId)] ?? const <int>{});
   }
 
   void toggleFixStep(String? ip, String vulnId, int stepIndex,
       {bool isDemo = false}) {
     if (ip == null || ip.isEmpty || stepIndex < 0) return;
-    final store = isDemo ? _demoCompletedSteps : _completedSteps;
+    final store = isDemo ? _demoCompletedSteps : _bucket.completedSteps;
     final current = store.putIfAbsent(_stepKey(ip, vulnId), () => <int>{});
     if (current.contains(stepIndex)) {
       current.remove(stepIndex);
@@ -288,7 +415,7 @@ class HistoryService {
       String? ip, String vulnId, int totalSteps,
       {bool isDemo = false}) {
     if (ip == null || ip.isEmpty || totalSteps <= 0) return false;
-    final store = isDemo ? _demoCompletedSteps : _completedSteps;
+    final store = isDemo ? _demoCompletedSteps : _bucket.completedSteps;
     final done = store[_stepKey(ip, vulnId)];
     if (done == null) return false;
     for (int i = 0; i < totalSteps; i++) {
@@ -298,15 +425,16 @@ class HistoryService {
   }
 
   void _loadFromDisk() {
+    _history.clear();
+    _buckets.clear();
     try {
-      final file = resolveAppStorageFile('guardian_history.json');
+      final file = AppStoragePaths.fileFor(_storageFile);
       if (!file.existsSync()) return;
       final data = jsonDecode(file.readAsStringSync());
       if (data is! Map<String, dynamic>) return;
 
       try {
         final histList = data['history'] as List<dynamic>? ?? [];
-        _history.clear();
         for (final e in histList) {
           if (e is Map<String, dynamic>) {
             try {
@@ -316,70 +444,38 @@ class HistoryService {
         }
       } catch (_) {}
 
-      try {
-        final aliases = data['aliases'] as Map<String, dynamic>? ?? {};
-        _customAliases
-          ..clear()
-          ..addAll(aliases.map((k, v) => MapEntry(k, v.toString())));
-      } catch (_) {}
-
-      try {
-        final trusted = data['trusted'] as List<dynamic>? ?? [];
-        _trustedIps
-          ..clear()
-          ..addAll(trusted.map((e) => e.toString()));
-      } catch (_) {}
-
-      try {
-        final steps = data['completedSteps'] as Map<String, dynamic>? ?? {};
-        _completedSteps.clear();
-        steps.forEach((k, v) {
-          if (v is List) {
-            _completedSteps[k] = v
-                .map((item) => int.tryParse(item.toString()))
-                .whereType<int>()
-                .toSet();
-          }
-        });
-      } catch (_) {}
-
-      try {
-        final baseline = data['knownBaseline'] as Map<String, dynamic>? ?? {};
-        _knownBaseline.clear();
-        baseline.forEach((k, v) {
+      final rawBuckets = data['buckets'];
+      if (rawBuckets is Map) {
+        rawBuckets.forEach((k, v) {
           if (v is Map<String, dynamic>) {
-            try {
-              final snap = KnownDeviceSnapshot.fromJson(v);
-              if (snap.ip.isNotEmpty) _knownBaseline[k] = snap;
-            } catch (_) {}
+            _buckets[k.toString()] = _NetworkBucket.fromJson(v);
           }
         });
-      } catch (_) {}
-    } catch (_) {}
+      } else {
+        // Legacy v1 flat schema -> load cleanly into default bucket
+        final legacy = _NetworkBucket.fromJson(data);
+        if (!legacy.isEmpty) {
+          _buckets[_defaultBucketKey] = legacy;
+        }
+      }
+    } catch (_) {
+      // Corrupt/truncated history JSON resets cleanly in memory instead of crashing
+      _history.clear();
+      _buckets.clear();
+    }
   }
 
   void _saveToDisk() {
-    try {
-      final file = resolveAppStorageFile('guardian_history.json');
-      final stepsJson = <String, List<int>>{};
-      _completedSteps.forEach((k, v) {
-        if (v.isNotEmpty) stepsJson[k] = v.toList()..sort();
-      });
-      final baselineJson = <String, dynamic>{};
-      _knownBaseline.forEach((k, v) {
-        baselineJson[k] = v.toJson();
-      });
+    final bucketsJson = <String, dynamic>{};
+    _buckets.forEach((k, v) {
+      if (!v.isEmpty) bucketsJson[k] = v.toJson();
+    });
 
-      final payload = jsonEncode({
-        'history': _history.map((e) => e.toJson()).toList(),
-        'aliases': _customAliases,
-        'trusted': _trustedIps.toList(),
-        'completedSteps': stepsJson,
-        'knownBaseline': baselineJson,
-      });
-      final tmp = File('${file.path}.tmp');
-      tmp.writeAsStringSync(payload, flush: true);
-      tmp.renameSync(file.path);
-    } catch (_) {}
+    final payload = jsonEncode({
+      'schemaVersion': 2,
+      'history': _history.map((e) => e.toJson()).toList(),
+      'buckets': bucketsJson,
+    });
+    unawaited(AppStoragePaths.writeJsonAtomic(_storageFile, payload));
   }
 }

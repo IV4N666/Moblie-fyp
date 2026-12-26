@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'services/app_settings_service.dart';
+import 'services/history_service.dart';
 import 'services/local_ai_service.dart';
 import 'ui/screens/dashboard_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppStoragePaths.init();
+  AppSettingsService().reloadFromDisk();
+  HistoryService().reloadFromDisk();
   await LocalAiForest.load();
   
   // Clean, soft status bar

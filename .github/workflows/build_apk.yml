@@ -31,18 +31,21 @@ jobs:
       - name: Backup custom project files
         run: |
           cp pubspec.yaml /tmp/pubspec.yaml
+          cp analysis_options.yaml /tmp/analysis_options.yaml
           cp -r lib /tmp/lib_backup
           cp -r test /tmp/test_backup
           cp -r assets /tmp/assets_backup
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
-          cp -r android/app/src/main/kotlin /tmp/kotlin_backup
+          cp android/app/proguard-rules.pro /tmp/proguard-rules.pro
+          cp -r android/app/src/main/kotlin/com/ivan /tmp/kotlin_ivan_backup
 
-      - name: Scaffold Android platform files
-        run: flutter create . --project-name wifi_guardian_app --org com.example --platforms=android --overwrite
+      - name: Scaffold Android platform files (Production Package com.ivan.wifi_guardian_app)
+        run: flutter create . --project-name wifi_guardian_app --org com.ivan --platforms=android --overwrite
 
       - name: Restore custom project files
         run: |
           cp /tmp/pubspec.yaml pubspec.yaml
+          cp /tmp/analysis_options.yaml analysis_options.yaml
           rm -rf lib
           cp -r /tmp/lib_backup lib
           rm -rf test
@@ -50,8 +53,118 @@ jobs:
           rm -rf assets
           cp -r /tmp/assets_backup assets
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          cp /tmp/proguard-rules.pro android/app/proguard-rules.pro
           rm -rf android/app/src/main/kotlin
-          cp -r /tmp/kotlin_backup android/app/src/main/kotlin
+          mkdir -p android/app/src/main/kotlin/com
+          cp -r /tmp/kotlin_ivan_backup android/app/src/main/kotlin/com/ivan
+
+      - name: Configure Optional Play Store Release Keystore & R8 ProGuard
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import base64, os, pathlib, re
+
+          gradle_path = pathlib.Path("android/app/build.gradle")
+          if not gradle_path.exists():
+              print("No Groovy build.gradle found; skipping signing patch.")
+              raise SystemExit(0)
+
+          text = gradle_path.read_text(encoding="utf-8")
+          ks_b64 = os.environ.get("ANDROID_KEYSTORE_BASE64", "").strip()
+          ks_pass = os.environ.get("ANDROID_KEYSTORE_PASSWORD", "").strip()
+          key_alias = os.environ.get("ANDROID_KEY_ALIAS", "").strip()
+          key_pass = os.environ.get("ANDROID_KEY_PASSWORD", "").strip()
+
+          if ks_b64 and ks_pass and key_alias and key_pass:
+              ks_file = pathlib.Path("android/app/upload-keystore.jks")
+              ks_file.write_bytes(base64.b64decode(ks_b64))
+              pathlib.Path("android/key.properties").write_text(
+                  f"storePassword={ks_pass}\nkeyPassword={key_pass}\nkeyAlias={key_alias}\nstoreFile=upload-keystore.jks\n",
+                  encoding="utf-8",
+              )
+              key_loader = (
+                  'def keystoreProperties = new Properties()\n'
+                  'def keystorePropertiesFile = rootProject.file("key.properties")\n'
+                  'if (keystorePropertiesFile.exists()) {\n'
+                  '    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }\n'
+                  '}\n\n'
+              )
+              if "keystorePropertiesFile" not in text:
+                  if "\nandroid {" in text:
+                      text = text.replace("\nandroid {", "\n" + key_loader + "android {", 1)
+                  else:
+                      text = key_loader + text
+              release_signing = (
+                  '    signingConfigs {\n'
+                  '        release {\n'
+                  '            keyAlias keystoreProperties["keyAlias"]\n'
+                  '            keyPassword keystoreProperties["keyPassword"]\n'
+                  '            storeFile keystoreProperties["storeFile"] ? file(keystoreProperties["storeFile"]) : null\n'
+                  '            storePassword keystoreProperties["storePassword"]\n'
+                  '        }\n'
+                  '    }\n\n'
+                  '    buildTypes {'
+              )
+              text = text.replace("    buildTypes {", release_signing, 1)
+              text = text.replace(
+                  "signingConfig = signingConfigs.debug",
+                  "signingConfig = signingConfigs.release\n            minifyEnabled true\n            shrinkResources true\n            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'",
+              )
+              text = text.replace(
+                  "signingConfig signingConfigs.debug",
+                  "signingConfig signingConfigs.release\n            minifyEnabled true\n            shrinkResources true\n            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'",
+              )
+              gradle_path.write_text(text, encoding="utf-8")
+              print("Configured production Play Store release keystore signing + R8 ProGuard.")
+          else:
+              print("Release keystore GitHub Secrets not set yet; using temporary debug signing (add ANDROID_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD for Play Store upload).")
+          PY
+
+      - name: Prepare Transparent Adaptive Launcher Icon Foreground
+        run: |
+          python3 - <<'PY'
+          import collections, pathlib
+          try:
+              from PIL import Image
+          except ImportError:
+              import subprocess, sys
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "--break-system-packages", "pillow"])
+              from PIL import Image
+
+          src = pathlib.Path("assets/icons/app_icon_foreground.png")
+          if not src.exists():
+              raise SystemExit(0)
+
+          img = Image.open(src).convert("RGBA")
+          w, h = img.size
+          px = img.load()
+          # Flood-fill ONLY from the 4 exterior corners so white Wi-Fi arcs inside the brown shield stay 100% opaque
+          visited = bytearray(w * h)
+          q = collections.deque()
+          for x, y in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]:
+              q.append((x, y))
+              visited[y * w + x] = 1
+
+          while q:
+              x, y = q.popleft()
+              r, g, b, a = px[x, y]
+              # Match near-white exterior canvas & faint outer glow (warm shield border has low RGB)
+              if r >= 232 and g >= 224 and b >= 210:
+                  px[x, y] = (r, g, b, 0)
+                  for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                      if 0 <= nx < w and 0 <= ny < h:
+                          idx = ny * w + nx
+                          if not visited[idx]:
+                              visited[idx] = 1
+                              q.append((nx, ny))
+
+          img.save(src)
+          print(f"Prepared transparent adaptive foreground icon ({w}x{h}).")
+          PY
 
       - name: Install dependencies
         run: flutter pub get
@@ -80,13 +193,13 @@ jobs:
       - name: Build Android Release APK & Play Store App Bundle (AAB)
         run: |
           set -o pipefail
-          if ! flutter build apk --release --no-tree-shake-icons 2>&1 | tee /tmp/apk.log; then
+          if ! flutter build apk --release 2>&1 | tee /tmp/apk.log; then
             ERR=$(grep -iE "(error|exception|failure|went wrong)" /tmp/apk.log | head -n 15 | tr '\n' ' ')
             TAIL=$(tail -n 18 /tmp/apk.log | tr '\n' ' ')
             echo "::error title=APK Build Error::${ERR} || ${TAIL}"
             exit 1
           fi
-          if ! flutter build appbundle --release --no-tree-shake-icons 2>&1 | tee /tmp/aab.log; then
+          if ! flutter build appbundle --release 2>&1 | tee /tmp/aab.log; then
             ERR=$(grep -iE "(error|exception|failure|went wrong)" /tmp/aab.log | head -n 15 | tr '\n' ' ')
             TAIL=$(tail -n 18 /tmp/aab.log | tr '\n' ' ')
             echo "::error title=AAB Build Error::${ERR} || ${TAIL}"
@@ -117,18 +230,18 @@ jobs:
           tag_name: v1.0.0
           name: "Wi-Fi Security Guardian v1.0.0 (Release)"
           body: |
-            ## 🛡️ Wi-Fi Security Guardian v1.0.0
-            
-            Standalone local network security assessment & anti-piggybacking mobile application for Android.
-            
-            ### 🎓 Key Academic & Technical Capabilities:
-            - **5-Tier Qualitative Risk Classification** (Excellent, Good, Fair, Poor, Critical)
-            - **24-Tree On-Device Explainable Random Forest AI** (Trained in Google Colab, 99.0% Accuracy, 7.3 KB pure-JSON, 100% offline with Tree-Path Risk Drivers)
-            - **Wi-Fi 2.4 / 5 / 6 GHz Radio Telemetry & Anti-Piggybacking Baseline Diff + Scheduled Background Watchdog**
-            - **Gateway HTTPS Admin & RFC 2606 DNS Hijack Self-Check**
-            - **Store-Ready Privacy & Defensive Private-LAN Guard** (`PRIVACY_POLICY.md`, 0 cloud upload)
+            ## 🛡️ Wi-Fi Security Guardian v1.0.0 (`com.ivan.wifi_guardian_app`)
+
+            Standalone, 100% offline local network security assessment & anti-piggybacking mobile application for Android.
+
+            ### 🎓 Key Technical & Security Capabilities:
+            - **5-Tier Qualitative Risk Scoring with High-Severity Ceilings** (Excellent, Good, Fair, Poor, Critical)
+            - **32-Tree On-Device Explainable Random Forest AI v2.1** (Trained on N=14,000 debiased corpus in Google Colab, **99.29% Accuracy**, **99.20% Macro-F1**, **20.8 KB** pure-JSON, 100% offline with Tree-Path Risk Drivers)
+            - **Per-Network Isolated Baselines, Wi-Fi 2.4 / 5 / 6 GHz Telemetry & Scheduled Background Watchdog**
+            - **Gateway HTTPS Same-Host Verification & RFC 2606 DNS Hijack Self-Check**
+            - **Store-Ready Privacy, Pre-Prompt Location Rationale & Defensive Private-LAN Guard** (`PRIVACY_POLICY.md`, 0 cloud upload)
             - **Standalone HTML, Markdown, CSV & JSON Audit Reports**
-            
+
             ### 📱 Download & Verify:
             Download `Wi-Fi-Security-Guardian-v1.0.0.apk` below and verify integrity against `Wi-Fi-Security-Guardian-v1.0.0.apk.sha256`.
           files: |

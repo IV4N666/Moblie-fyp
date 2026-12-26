@@ -1,4 +1,4 @@
-package com.example.wifi_guardian_app
+package com.ivan.wifi_guardian_app
 
 import android.Manifest
 import android.app.Notification

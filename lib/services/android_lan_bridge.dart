@@ -7,6 +7,18 @@ import 'package:flutter/services.dart';
 class AndroidLanBridge {
   static const MethodChannel _channel = MethodChannel('wifi_guardian/lan');
 
+  static Future<String?> getAppFilesDir() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _channel
+          .invokeMethod<String>('getAppFilesDir')
+          .timeout(const Duration(milliseconds: 400));
+      return (res != null && res.isNotEmpty) ? res : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<Map<String, dynamic>?> beginLanScan() async {
     if (!Platform.isAndroid) return null;
     try {

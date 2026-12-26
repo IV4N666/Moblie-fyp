@@ -95,6 +95,21 @@ class NetworkContext {
     return '${intToIp(net)}/$_effectivePrefix';
   }
 
+  /// Stable per-network storage bucket key isolating different Wi-Fi networks that share 192.168.1.0/24
+  String get networkKey {
+    final cleanSsid = wifiSsid.trim();
+    final lowerSsid = cleanSsid.toLowerCase();
+    final hasRealSsid = cleanSsid.isNotEmpty &&
+        lowerSsid != 'home wi-fi' &&
+        lowerSsid != 'no wi-fi' &&
+        lowerSsid != '<unknown ssid>' &&
+        lowerSsid != 'unknown ssid';
+    if (hasRealSsid) {
+      return '$lowerSsid|$cidrSubnetKey';
+    }
+    return 'subnet|$cidrSubnetKey';
+  }
+
   /// Enumerates usable host IPs in the Wi-Fi subnet (caps active sweep at /22 = 1022 hosts)
   List<String> hostIpsToScan() {
     final a = ipToInt(localIp);

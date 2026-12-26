@@ -1,4 +1,4 @@
-package com.example.wifi_guardian_app
+package com.ivan.wifi_guardian_app
 
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
@@ -77,6 +77,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wifi_guardian/lan")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getAppFilesDir" -> result.success(filesDir.absolutePath)
                     "beginLanScan" -> {
                         val sid = scanSession.incrementAndGet()
                         scanCancelled = false

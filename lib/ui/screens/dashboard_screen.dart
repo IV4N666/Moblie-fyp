@@ -122,6 +122,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<void> _loadNetworkContext() async {
     final ctx = await _netInfoService.getCurrentNetworkContext();
+    if (ctx.isConnectedToWifi) {
+      _historyService.setActiveNetworkKey(ctx.networkKey);
+    }
     if (mounted) {
       setState(() {
         _networkContext = ctx;
@@ -133,6 +136,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final res = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
@@ -178,6 +182,53 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _requestLocationPermission() async {
+    final isZh = _settingsService.isChinese;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            const Icon(Icons.wifi_lock_rounded, color: primaryWarm),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                isZh ? '为什么需要位置权限？' : 'Why Does Android Ask for Location?',
+                style: const TextStyle(
+                    fontSize: 16, fontWeight: FontWeight.bold, color: deepMocha),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          isZh
+              ? 'Android 系统规定，App 必须获得“位置权限”才能读取当前连接的 Wi-Fi 名称（SSID），以便帮你区分家里和酒店网络。\n\n• 我们绝不读取、存储或上传您的 GPS 定位；\n• 此权限完全可选：即使拒绝，扫描家里所有设备与安全检测仍可正常使用。'
+              : 'Android requires Location permission solely to display your connected Wi-Fi name (SSID) so your home whitelist stays separate from hotel/public Wi-Fi.\n\n• We NEVER read, store, or upload your GPS location;\n• 100% optional: device scanning and security checks still work if you skip.',
+          style: TextStyle(
+              fontSize: 12.5, color: Colors.grey.shade800, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(isZh ? '暂不开启' : 'Skip',
+                style: const TextStyle(color: softBrown)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryWarm,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(isZh ? '允许读取 Wi-Fi 名称' : 'Allow Wi-Fi Name',
+                style: const TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true || !mounted) return;
     final status = await Permission.locationWhenInUse.request();
     if (status.isGranted) {
       await _loadNetworkContext();
@@ -329,6 +380,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         );
         return;
       }
+      _historyService.setActiveNetworkKey(ctx.networkKey);
       final estInit = ((ctx.hostIpsToScan().length / 254.0).clamp(0.25, 4.0) *
               (Platform.isAndroid ? 26.0 : 18.0))
           .round();
