@@ -80,9 +80,13 @@ class AnomalyDetectionScreen extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            isZh
-                                ? '无监督设备行为基线分析'
-                                : 'Unsupervised Baseline Profiling',
+                            isExpert
+                                ? (isZh
+                                    ? '无监督设备行为基线分析'
+                                    : 'Unsupervised Baseline Profiling')
+                                : (isZh
+                                    ? '智能设备异常行为体检'
+                                    : 'Smart Behavior Check'),
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 16,

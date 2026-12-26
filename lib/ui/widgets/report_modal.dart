@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../models/security_model.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/report_export_service.dart';
+import '../theme/app_theme.dart';
 
 enum ReportFormat { markdown, html, json, csv }
 
@@ -16,7 +17,7 @@ class ReportModal extends StatefulWidget {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFFFAF8F5),
+      backgroundColor: AppColors.surfaceWarm,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
@@ -30,14 +31,10 @@ class ReportModal extends StatefulWidget {
 
 class _ReportModalState extends State<ReportModal> {
   ReportFormat _selectedFormat = ReportFormat.markdown;
+  bool _redactPrivacy = false;
   bool _copied = false;
   Timer? _copiedTimer;
-  final Map<ReportFormat, String> _reportCache = {};
-
-  static const primaryWarm = Color(0xFF6D4C41);
-  static const deepMocha = Color(0xFF4E342E);
-  static const softBrown = Color(0xFF8D6E63);
-  static const warmCream = Color(0xFFF5EFEB);
+  final Map<String, String> _reportCache = {};
 
   @override
   void dispose() {
@@ -45,23 +42,40 @@ class _ReportModalState extends State<ReportModal> {
     super.dispose();
   }
 
-  String get _currentReportContent {
-    return _reportCache.putIfAbsent(_selectedFormat, () {
+  String _getReportContent(bool isZh) {
+    final key = '${_selectedFormat.name}|$isZh|$_redactPrivacy';
+    return _reportCache.putIfAbsent(key, () {
       switch (_selectedFormat) {
         case ReportFormat.markdown:
-          return ReportExportService.generateMarkdownReport(widget.auditResult);
+          return ReportExportService.generateMarkdownReport(
+            widget.auditResult,
+            isZh: isZh,
+            redactPrivacy: _redactPrivacy,
+          );
         case ReportFormat.html:
-          return ReportExportService.generateHtmlReport(widget.auditResult);
+          return ReportExportService.generateHtmlReport(
+            widget.auditResult,
+            isZh: isZh,
+            redactPrivacy: _redactPrivacy,
+          );
         case ReportFormat.json:
-          return ReportExportService.generateJsonReport(widget.auditResult);
+          return ReportExportService.generateJsonReport(
+            widget.auditResult,
+            isZh: isZh,
+            redactPrivacy: _redactPrivacy,
+          );
         case ReportFormat.csv:
-          return ReportExportService.generateCsvReport(widget.auditResult);
+          return ReportExportService.generateCsvReport(
+            widget.auditResult,
+            isZh: isZh,
+            redactPrivacy: _redactPrivacy,
+          );
       }
     });
   }
 
   void _copyToClipboard(bool isZh) {
-    Clipboard.setData(ClipboardData(text: _currentReportContent));
+    Clipboard.setData(ClipboardData(text: _getReportContent(isZh)));
     setState(() {
       _copied = true;
     });
@@ -73,26 +87,15 @@ class _ReportModalState extends State<ReportModal> {
         });
       }
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          isZh
-              ? '安全报告已复制到剪贴板！'
-              : 'Security audit report copied to clipboard!',
-        ),
-        duration: const Duration(seconds: 2),
-        backgroundColor: primaryWarm,
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     final isZh = AppSettingsService().isChinese;
-    final content = _currentReportContent;
+    final content = _getReportContent(isZh);
 
     return DraggableScrollableSheet(
-      initialChildSize: 0.82,
+      initialChildSize: 0.84,
       minChildSize: 0.50,
       maxChildSize: 0.95,
       expand: false,
@@ -104,7 +107,7 @@ class _ReportModalState extends State<ReportModal> {
               width: 44,
               height: 4,
               decoration: BoxDecoration(
-                color: const Color(0xFFD7CCC8),
+                color: AppColors.outlineWarm,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
@@ -115,11 +118,11 @@ class _ReportModalState extends State<ReportModal> {
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: warmCream,
+                      color: AppColors.warmCream,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: const Icon(Icons.description_outlined,
-                        color: primaryWarm, size: 20),
+                        color: AppColors.primaryWarm, size: 20),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -127,27 +130,88 @@ class _ReportModalState extends State<ReportModal> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          isZh ? '导出家庭网络安全体检报告' : 'Export Security Audit Report',
+                          isZh
+                              ? '导出家庭网络安全体检报告'
+                              : 'Export Security Audit Report',
                           style: const TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
-                            color: deepMocha,
+                            color: AppColors.deepMocha,
                           ),
                         ),
                         Text(
                           isZh
-                              ? '支持 Markdown、独立网页 HTML、JSON 与 CSV 格式'
-                              : 'Markdown, Standalone HTML, JSON & CSV formats',
-                          style: const TextStyle(fontSize: 11.5, color: softBrown),
+                              ? '支持中文/英文 Markdown、网页 HTML、JSON 与 CSV'
+                              : 'Bilingual Markdown, Standalone HTML, JSON & CSV',
+                          style: const TextStyle(
+                              fontSize: 11.5, color: AppColors.softBrown),
                         ),
                       ],
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.close_rounded, color: softBrown),
+                    icon: const Icon(Icons.close_rounded,
+                        color: AppColors.softBrown),
                     onPressed: () => Navigator.pop(ctx),
                   ),
                 ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            // Privacy Redaction Toggle
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => setState(() => _redactPrivacy = !_redactPrivacy),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: _redactPrivacy
+                        ? AppColors.safeGreenBg
+                        : AppColors.warmCream,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: _redactPrivacy
+                          ? const Color(0xFF95D5B2)
+                          : AppColors.borderWarm,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _redactPrivacy
+                            ? Icons.privacy_tip_rounded
+                            : Icons.privacy_tip_outlined,
+                        size: 17,
+                        color: _redactPrivacy
+                            ? AppColors.safeGreen
+                            : AppColors.primaryWarm,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          isZh
+                              ? '脱敏分享模式（隐藏 Wi-Fi 名、MAC 尾号与备注）'
+                              : 'Privacy Mode (Hide SSID, MAC suffix & personal labels)',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: _redactPrivacy
+                                ? AppColors.safeGreen
+                                : AppColors.deepMocha,
+                          ),
+                        ),
+                      ),
+                      Switch.adaptive(
+                        value: _redactPrivacy,
+                        activeColor: AppColors.safeGreen,
+                        onChanged: (v) => setState(() => _redactPrivacy = v),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 8),
@@ -167,7 +231,7 @@ class _ReportModalState extends State<ReportModal> {
                 ),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Expanded(
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 20),
@@ -175,7 +239,7 @@ class _ReportModalState extends State<ReportModal> {
                 decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: const Color(0xFFEAE2DC)),
+                  border: Border.all(color: AppColors.borderWarm),
                 ),
                 child: SingleChildScrollView(
                   controller: scrollController,
@@ -184,14 +248,14 @@ class _ReportModalState extends State<ReportModal> {
                     style: const TextStyle(
                       fontFamily: 'monospace',
                       fontSize: 11.5,
-                      color: Color(0xFF3E2723),
+                      color: AppColors.darkEspresso,
                       height: 1.45,
                     ),
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
               child: SizedBox(
@@ -199,8 +263,9 @@ class _ReportModalState extends State<ReportModal> {
                 child: ElevatedButton.icon(
                   onPressed: () => _copyToClipboard(isZh),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor:
-                        _copied ? const Color(0xFF2D6A4F) : primaryWarm,
+                    backgroundColor: _copied
+                        ? AppColors.safeGreen
+                        : AppColors.primaryWarm,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
@@ -213,7 +278,7 @@ class _ReportModalState extends State<ReportModal> {
                       size: 18),
                   label: Text(
                     _copied
-                        ? (isZh ? '已复制到剪贴板！' : 'Copied to Clipboard!')
+                        ? (isZh ? '已安全复制到剪贴板！' : 'Copied to Clipboard!')
                         : (isZh ? '一键复制当前报告' : 'Copy Current Report'),
                     style: const TextStyle(
                         fontSize: 14, fontWeight: FontWeight.bold),
@@ -232,10 +297,10 @@ class _ReportModalState extends State<ReportModal> {
     return ChoiceChip(
       label: Text(label, style: const TextStyle(fontSize: 12)),
       selected: selected,
-      selectedColor: primaryWarm,
-      backgroundColor: warmCream,
+      selectedColor: AppColors.primaryWarm,
+      backgroundColor: AppColors.warmCream,
       labelStyle: TextStyle(
-        color: selected ? Colors.white : deepMocha,
+        color: selected ? Colors.white : AppColors.deepMocha,
         fontWeight: FontWeight.w600,
       ),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

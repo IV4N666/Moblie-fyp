@@ -53,31 +53,34 @@ class ExpertDashboardView extends StatelessWidget {
   static const Color cardWarm = Color(0xFFFFFFFF);
   static const Color textDark = Color(0xFF3E2723);
 
-  void _exportSubnetCsv(BuildContext context) {
+  void _exportSubnetCsv(BuildContext context, bool isZh) {
     if (devices.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No devices scanned to export.')),
+        SnackBar(
+            content: Text(isZh ? '尚未扫描到任何可导出的设备。' : 'No devices scanned to export.')),
       );
       return;
     }
 
     final buffer = StringBuffer();
-    buffer.writeln(
-        'IP Address,Display Name,Hostname,MAC Address,Vendor,Category,Trusted,Security Score,Open Ports,Risk Deduction,Latency (ms)');
+    buffer.writeln(isZh
+        ? 'IP地址,设备名称,主机名,MAC地址,厂商,类型,已信任,安全评分,开放端口,风险扣分,延迟ms'
+        : 'IP Address,Display Name,Hostname,MAC Address,Vendor,Category,Trusted,Security Score,Open Ports,Risk Deduction,Latency (ms)');
 
     for (final dev in devices) {
       final openPortsStr = dev.openPorts.map((p) => p.port).join(';');
       final esc = ReportExportService.escapeCsvField;
       buffer.writeln(
-        '${dev.ip},${esc(dev.displayName)},${esc(dev.hostname)},${esc(dev.macAddress ?? "N/A")},${esc(dev.vendor)},${esc(dev.categoryDisplayName)},${dev.isTrusted},${dev.securityScore},${esc(openPortsStr)},-${dev.riskScoreDeduction},${dev.responseTimeMs}',
+        '${dev.ip},${esc(dev.displayName)},${esc(dev.hostname)},${esc(dev.macAddress ?? "N/A")},${esc(dev.vendor)},${esc(dev.categoryLocalizedName(isZh))},${dev.isTrusted},${dev.securityScore},${esc(openPortsStr)},-${dev.riskScoreDeduction},${dev.responseTimeMs}',
       );
     }
 
     Clipboard.setData(ClipboardData(text: buffer.toString()));
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content:
-            Text('✅ Subnet inventory exported to CSV and copied to clipboard!'),
+      SnackBar(
+        content: Text(isZh
+            ? '✅ 子网资产表格已导出为 CSV 并复制到剪贴板！'
+            : '✅ Subnet inventory exported to CSV and copied to clipboard!'),
         backgroundColor: primaryWarm,
       ),
     );
@@ -85,17 +88,19 @@ class ExpertDashboardView extends StatelessWidget {
 
   void _showEngineTuningModal(BuildContext context) {
     final settings = AppSettingsService();
+    final isZh = settings.isChinese;
     double timeout = settings.portScanTimeoutMs.clamp(80, 800).toDouble();
     double workers = settings.maxParallelSockets.clamp(5, 25).toDouble();
 
     showModalBottomSheet(
       context: context,
       backgroundColor: backgroundWarm,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
+        builder: (ctx, setModalState) => SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -105,10 +110,10 @@ class ExpertDashboardView extends StatelessWidget {
                 children: [
                   const Icon(Icons.tune_rounded, color: primaryWarm),
                   const SizedBox(width: 8),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'Scanner Engine Tuning (Expert)',
-                      style: TextStyle(
+                      isZh ? '扫描引擎参数调优（专业）' : 'Scanner Engine Tuning (Expert)',
+                      style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
                         color: textDark,
@@ -125,10 +130,11 @@ class ExpertDashboardView extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Expanded(
-                    child: Text('TCP Socket Connect Timeout',
+                  Expanded(
+                    child: Text(
+                        isZh ? 'TCP 端口连接超时' : 'TCP Socket Connect Timeout',
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13, color: textDark)),
+                        style: const TextStyle(fontSize: 13, color: textDark)),
                   ),
                   const SizedBox(width: 8),
                   Text('${timeout.toInt()} ms',
@@ -147,13 +153,14 @@ class ExpertDashboardView extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Expanded(
-                    child: Text('Concurrent Host Worker Batch',
+                  Expanded(
+                    child: Text(
+                        isZh ? '单批并发扫描主机数' : 'Concurrent Host Worker Batch',
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13, color: textDark)),
+                        style: const TextStyle(fontSize: 13, color: textDark)),
                   ),
                   const SizedBox(width: 8),
-                  Text('${workers.toInt()} hosts',
+                  Text(isZh ? '${workers.toInt()} 台主机' : '${workers.toInt()} hosts',
                       style: const TextStyle(
                           fontWeight: FontWeight.bold, color: primaryWarm)),
                 ],
@@ -185,14 +192,15 @@ class ExpertDashboardView extends StatelessWidget {
                     Navigator.pop(ctx);
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text(
-                            'Engine updated: ${timeout.toInt()}ms timeout • ${workers.toInt()} parallel workers'),
+                        content: Text(isZh
+                            ? '引擎参数已更新：超时 ${timeout.toInt()}ms • 并发 ${workers.toInt()} 线程'
+                            : 'Engine updated: ${timeout.toInt()}ms timeout • ${workers.toInt()} parallel workers'),
                         backgroundColor: primaryWarm,
                       ),
                     );
                   },
-                  child: const Text('Apply Engine Parameters',
-                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  child: Text(isZh ? '应用引擎参数' : 'Apply Engine Parameters',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
                 ),
               ),
             ],
@@ -268,7 +276,7 @@ class ExpertDashboardView extends StatelessWidget {
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          '${networkContext?.subnetPrefix ?? "192.168.1"}.0/24',
+                          '${networkContext?.subnetPrefix ?? "192.168.1"}.0/${networkContext?.prefixLength ?? 24}',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 11,
@@ -298,21 +306,21 @@ class ExpertDashboardView extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
+                  _buildHudMetric(isZh ? '在线主机' : 'Total Hosts',
+                      '${devices.length}', const Color(0xFFFFE0B2)),
                   _buildHudMetric(
-                      'Total Hosts', '${devices.length}', const Color(0xFFFFE0B2)),
-                  _buildHudMetric(
-                    'Vulnerable',
+                    isZh ? '存在隐患' : 'Vulnerable',
                     '$totalRisky',
                     totalRisky > 0
                         ? const Color(0xFFFF8A80)
                         : const Color(0xFFB9F6CA),
                   ),
-                  _buildHudMetric(
-                      'Hardened', '$totalSafe', const Color(0xFFB9F6CA)),
-                  _buildHudMetric(
-                      'Avg RTT', '$avgLatency ms', const Color(0xFFE0E0E0)),
-                  _buildHudMetric('Hygiene', '$overallScore/100',
-                      const Color(0xFFFFD54F)),
+                  _buildHudMetric(isZh ? '安全设备' : 'Hardened', '$totalSafe',
+                      const Color(0xFFB9F6CA)),
+                  _buildHudMetric(isZh ? '平均延迟' : 'Avg RTT', '$avgLatency ms',
+                      const Color(0xFFE0E0E0)),
+                  _buildHudMetric(isZh ? '安全评分' : 'Hygiene',
+                      '$overallScore/100', const Color(0xFFFFD54F)),
                 ],
               ),
               const Divider(color: Color(0xFF5D4037), height: 20),
@@ -321,7 +329,7 @@ class ExpertDashboardView extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      'GW: ${networkContext?.gatewayIp ?? "192.168.1.1"} | Local: ${networkContext?.localIp ?? "192.168.1.105"} | ${settings.portScanTimeoutMs}ms/${settings.maxParallelSockets}w',
+                      '${isZh ? "网关" : "GW"}: ${networkContext?.gatewayIp ?? "192.168.1.1"} | ${isZh ? "本机" : "Local"}: ${networkContext?.localIp ?? "192.168.1.105"} | ${settings.portScanTimeoutMs}ms/${settings.maxParallelSockets}w',
                       style: const TextStyle(
                         color: Color(0xFFD7CCC8),
                         fontSize: 10.5,
@@ -332,7 +340,9 @@ class ExpertDashboardView extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Tier: ${tier.displayName}',
+                    isZh
+                        ? '评级: ${tier.localizedName(true).split(" ").first}'
+                        : 'Tier: ${tier.displayName}',
                     style: const TextStyle(
                       color: Color(0xFFFFCCBC),
                       fontSize: 11,
@@ -367,10 +377,14 @@ class ExpertDashboardView extends StatelessWidget {
                           : const Icon(Icons.radar_rounded, size: 17),
                       label: Text(
                         isScanning
-                            ? (isZh ? '正在扫描 /24 子网...' : 'Sweeping /24 Subnet...')
+                            ? (isZh
+                                ? '正在扫描 /${networkContext?.prefixLength ?? 24} 子网...'
+                                : 'Sweeping /${networkContext?.prefixLength ?? 24} Subnet...')
                             : (isDemoMode
                                 ? (isZh ? '运行靶场演示扫描' : 'Run Demo Testbed Sweep')
-                                : (isZh ? '执行 /24 全子网扫描' : 'Execute /24 Subnet Sweep')),
+                                : (isZh
+                                    ? '执行 /${networkContext?.prefixLength ?? 24} 全子网扫描'
+                                    : 'Execute /${networkContext?.prefixLength ?? 24} Subnet Sweep')),
                         style: const TextStyle(
                             fontSize: 12.5, fontWeight: FontWeight.bold),
                       ),
@@ -388,8 +402,8 @@ class ExpertDashboardView extends StatelessWidget {
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
                       ),
-                      child: const Text('Abort',
-                          style: TextStyle(
+                      child: Text(isZh ? '中止' : 'Abort',
+                          style: const TextStyle(
                               fontSize: 12, fontWeight: FontWeight.bold)),
                     ),
                   ],
@@ -527,7 +541,7 @@ class ExpertDashboardView extends StatelessWidget {
                 context,
                 icon: Icons.manage_search_rounded,
                 title: isZh ? '端口与指纹' : 'Port & Banner',
-                subtitle: 'Custom TCP Probe',
+                subtitle: isZh ? '自定义 TCP 探测' : 'Custom TCP Probe',
                 color: Colors.blue.shade700,
                 onTap: () => Navigator.push(
                   context,
@@ -553,7 +567,7 @@ class ExpertDashboardView extends StatelessWidget {
                 context,
                 icon: Icons.network_ping_rounded,
                 title: isZh ? '延迟与抖动' : 'Ping & Jitter',
-                subtitle: 'RFC 3550 Latency',
+                subtitle: isZh ? '往返延迟稳定性' : 'RFC 3550 Latency',
                 color: Colors.purple.shade700,
                 onTap: () => Navigator.push(
                   context,
@@ -572,7 +586,7 @@ class ExpertDashboardView extends StatelessWidget {
                 context,
                 icon: Icons.psychology_rounded,
                 title: isZh ? 'AI 行为基线' : 'AI Anomalies',
-                subtitle: 'Baseline Vectors',
+                subtitle: isZh ? '端侧随机森林特征' : 'Baseline Vectors',
                 color: Colors.amber.shade900,
                 onTap: () => Navigator.push(
                   context,
@@ -618,7 +632,7 @@ class ExpertDashboardView extends StatelessWidget {
               icon: const Icon(Icons.download_rounded, size: 16),
               label: Text(isZh ? '导出 CSV' : 'Export CSV',
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-              onPressed: () => _exportSubnetCsv(context),
+              onPressed: () => _exportSubnetCsv(context, isZh),
             ),
           ],
         ),
@@ -633,16 +647,18 @@ class ExpertDashboardView extends StatelessWidget {
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: const Color(0xFFEFEBE9)),
             ),
-            child: const Center(
+            child: Center(
               child: Text(
-                'No active hosts discovered yet. Tap "Execute /24 Subnet Sweep" above (or enable Demo Testbed icon in top bar).',
+                isZh
+                    ? '尚未发现任何在线主机。点击上方“执行全子网扫描”（或在右上角设置中开启演示靶场模式）。'
+                    : 'No active hosts discovered yet. Tap "Execute Subnet Sweep" above (or enable Demo Testbed in Settings).',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12.5, color: primaryWarm),
+                style: const TextStyle(fontSize: 12.5, color: primaryWarm),
               ),
             ),
           )
         else
-          ...devices.map((dev) => _buildHighDensityRow(context, dev)),
+          ...devices.map((dev) => _buildHighDensityRow(context, dev, isZh)),
       ],
     );
   }
@@ -739,7 +755,8 @@ class ExpertDashboardView extends StatelessWidget {
     );
   }
 
-  Widget _buildHighDensityRow(BuildContext context, DiscoveredDevice dev) {
+  Widget _buildHighDensityRow(
+      BuildContext context, DiscoveredDevice dev, bool isZh) {
     final statusColor =
         dev.hasIssues ? Colors.red.shade700 : Colors.green.shade700;
     final ports = dev.openPorts.map((p) => p.port).toList();
@@ -813,7 +830,7 @@ class ExpertDashboardView extends StatelessWidget {
                           border: Border.all(color: Colors.grey.shade300),
                         ),
                         child: Text(
-                          dev.categoryDisplayName.split(' ').first,
+                          dev.categoryLocalizedName(isZh).split(' ').first,
                           style: TextStyle(
                               fontSize: 10, color: Colors.grey.shade700),
                         ),
@@ -835,7 +852,7 @@ class ExpertDashboardView extends StatelessWidget {
                   if (ports.isNotEmpty) ...[
                     const SizedBox(height: 3),
                     Text(
-                      'Ports: ${ports.join(', ')}${firstBanner != null ? " • $firstBanner" : ""}',
+                      '${isZh ? "端口" : "Ports"}: ${ports.join(', ')}${firstBanner != null ? " • $firstBanner" : ""}',
                       style: TextStyle(
                         fontSize: 10,
                         fontFamily: 'monospace',
@@ -855,7 +872,7 @@ class ExpertDashboardView extends StatelessWidget {
                 Text(
                   dev.hasIssues
                       ? '${dev.securityScore}/100'
-                      : 'CLEAN (100)',
+                      : (isZh ? '安全 (100)' : 'CLEAN (100)'),
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 12,

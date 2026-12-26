@@ -1018,9 +1018,48 @@ void main() {
     final settings = AppSettingsService()..reloadFromDisk();
     expect(settings.mode, AppOperationMode.normal);
     expect(settings.portScanTimeoutMs, 320);
+
+    // 6. Phase C: Bilingual Chinese reports, /22 CIDR notation & Privacy Redaction across all 4 formats
+    final meshAudit = SecurityScoringService.evaluateNetworkHealth(
+      subnet: '192.168.68',
+      prefixLength: 22,
+      localIp: '192.168.70.15',
+      gatewayIp: '192.168.68.1',
+      wifiSsid: 'Home-Secret-WiFi',
+      devices: const [
+        DiscoveredDevice(
+          ip: '192.168.68.12',
+          macAddress: 'AA:BB:CC:DD:EE:FF',
+          hostname: 'iPhone',
+          customAlias: "Mom's Personal iPhone",
+          vendor: 'Apple Inc.',
+          category: DeviceCategory.phoneOrTablet,
+          openPorts: [],
+          vulnerabilities: [],
+        ),
+      ],
+    );
+    expect(meshAudit.cidrLabel, '192.168.68.0/22');
+
+    final zhMd = ReportExportService.generateMarkdownReport(meshAudit, isZh: true);
+    expect(zhMd, contains('家庭 Wi-Fi 安全卫士'));
+    expect(zhMd, contains('192.168.68.0/22'));
+    final zhHtml = ReportExportService.generateHtmlReport(meshAudit, isZh: true);
+    expect(zhHtml, contains('总体安全概览'));
+
+    final redMd = ReportExportService.generateMarkdownReport(meshAudit, redactPrivacy: true);
+    final redHtml = ReportExportService.generateHtmlReport(meshAudit, redactPrivacy: true);
+    final redJson = ReportExportService.generateJsonReport(meshAudit, redactPrivacy: true);
+    final redCsv = ReportExportService.generateCsvReport(meshAudit, redactPrivacy: true);
+    for (final out in [redMd, redHtml, redJson, redCsv]) {
+      expect(out, isNot(contains('Home-Secret-WiFi')));
+      expect(out, isNot(contains('AA:BB:CC:DD:EE:FF')));
+      expect(out, isNot(contains("Mom's Personal iPhone")));
+      expect(out, contains('AA:BB:CC:**:**:**'));
+    }
   });
 
-  testWidgets('end-to-end Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {
+  testWidgets('end-to-end 3-Tab Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {
     AppSettingsService().resetForTesting(isChinese: false, mode: AppOperationMode.normal);
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.0;
@@ -1029,16 +1068,6 @@ void main() {
 
     await tester.pumpWidget(const WifiGuardianApp());
     expect(find.text('Wi-Fi Guardian'), findsOneWidget);
-
-    // 1. Enable Presentation Demo Mode & run full 8-device home checkup
-    await tester.tap(find.byIcon(Icons.school_outlined));
-    await tester.pumpAndSettle();
-    expect(find.text('Run Demo Home Checkup'), findsOneWidget);
-
-    await tester.tap(find.text('Run Demo Home Checkup'));
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pumpAndSettle();
 
     Finder verticalScroll() => find
         .byWidgetPredicate(
@@ -1051,12 +1080,27 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    // 1. Open Modes & Settings sheet, enable Presentation Demo Mode & run 8-device home checkup
+    await tester.tap(find.byTooltip('Modes & Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Presentation Demo Mode'));
+    await tester.pumpAndSettle();
+    expect(find.text('Run Demo Home Checkup'), findsOneWidget);
+
+    await tester.tap(find.text('Run Demo Home Checkup'));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+
     expect(find.text('Top Priority Fix for Your Home'), findsOneWidget);
+
+    // 2. Switch to Devices tab & verify all 8 devices + bilingual toggle (EN -> 中文 -> EN)
+    await tester.tap(find.text('Devices'));
+    await tester.pumpAndSettle();
+    expect(find.text('Home Devices (8)'), findsOneWidget);
     await reveal(find.text('TP-Link Tapo IP Camera'), 180);
     expect(find.text('TP-Link Tapo IP Camera'), findsOneWidget);
-    expect(find.text('Home Devices (8)'), findsOneWidget);
 
-    // 2. Bilingual toggle (EN -> 中文 -> EN)
     await tester.tap(find.text('中文'));
     await tester.pumpAndSettle();
     expect(find.text('家庭 Wi-Fi 安全卫士'), findsOneWidget);
@@ -1066,13 +1110,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Wi-Fi Guardian'), findsOneWidget);
 
-    // 3. Scroll back up to Priority Action Card and open risky camera detail
-    await reveal(find.text('Open Easy Fix Steps →'), -180);
+    // 3. Return to Home tab & open Top Priority Fix (Camera) -> check 3 steps & Re-Check
+    await tester.tap(find.text('Home'));
+    await tester.pumpAndSettle();
+    await reveal(find.text('Open Easy Fix Steps →'), 180);
     await tester.tap(find.text('Open Easy Fix Steps →'));
     await tester.pumpAndSettle();
     expect(find.text('Recommended Actions (3)'), findsOneWidget);
 
-    // Check off the 3 steps of the first vulnerability (Telnet) and tap Re-Check
     for (int i = 0; i < 3; i++) {
       final unchecked = find.byIcon(Icons.check_box_outline_blank_rounded);
       await reveal(unchecked.first, 140);
@@ -1090,30 +1135,42 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
 
-    // 4. Open Gateway & DNS Self-Check sheet, toggle Watchdog, and open Visual Checkup Summary
-    await reveal(find.text('Gateway & DNS'), 150);
-    await tester.tap(find.text('Gateway & DNS'));
+    // 4. Switch to Protect tab -> Gateway & DNS, Watchdog toggle, Visual Checkup Summary & Report Modal
+    await tester.tap(find.text('Protect'));
+    await tester.pumpAndSettle();
+
+    await reveal(find.text('Gateway & DNS Self-Check'), 140);
+    await tester.tap(find.text('Gateway & DNS Self-Check'));
     await tester.pumpAndSettle();
     expect(find.text('Gateway HTTPS & DNS Self-Check'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
 
+    await reveal(find.text('Watchdog: OFF'), 140);
     await tester.tap(find.text('Watchdog: OFF'));
     await tester.pumpAndSettle();
     expect(find.text('Watchdog: ON'), findsOneWidget);
 
-    await reveal(find.text('View Visual Checkup Summary →'), 150);
-    await tester.tap(find.text('View Visual Checkup Summary →'));
+    await reveal(find.text('Visual Checkup Summary'), -180);
+    await tester.tap(find.text('Visual Checkup Summary'));
     await tester.pumpAndSettle();
     expect(find.text('Home Wi-Fi Checkup Summary'), findsOneWidget);
     expect(find.text('Household Device Breakdown (8)'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
 
-    // 5. Open Export Audit Report Modal and switch formats (JSON + CSV)
-    await tester.tap(find.byIcon(Icons.description_outlined));
+    // 5. Open Export Audit Report Modal, toggle Privacy Mode & switch JSON/CSV formats
+    await reveal(find.text('Export Security Audit Report'), 180);
+    await tester.tap(find.text('Export Security Audit Report'));
     await tester.pumpAndSettle();
-    expect(find.text('Export Security Audit Report'), findsOneWidget);
+    expect(
+      find.text('Privacy Mode (Hide SSID, MAC suffix & personal labels)'),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.text('Privacy Mode (Hide SSID, MAC suffix & personal labels)'),
+    );
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('JSON (Technical)'));
     await tester.tap(find.text('JSON (Technical)'));
     await tester.pumpAndSettle();
@@ -1123,9 +1180,22 @@ void main() {
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
 
-    // 5. Switch to Expert Mode & verify HUD + all 4 diagnostic sub-tools + Security Tips
-    await tester.tap(find.text('Family'));
+    // Verify Home Security Tips from Protect tab
+    await reveal(find.text('Home Security Tips'), 180);
+    await tester.tap(find.text('Home Security Tips'));
     await tester.pumpAndSettle();
+    expect(find.text('Home Wi-Fi Security Guide'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // 6. Switch to Expert Mode via Modes & Settings -> verify HUD + all 4 diagnostic sub-tools
+    await tester.tap(find.byTooltip('Modes & Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Expert Technical Mode'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
     expect(find.text('EXPERT TECHNICAL HUD'), findsOneWidget);
     await reveal(find.text('Subnet Data Grid (8)'), 150);
     expect(find.text('Subnet Data Grid (8)'), findsOneWidget);
@@ -1156,11 +1226,65 @@ void main() {
     expect(find.text('Key AI Risk Drivers:'), findsWidgets);
     await tester.pageBack();
     await tester.pumpAndSettle();
+  });
 
-    await tester.tap(find.byIcon(Icons.lightbulb_outline));
+  testWidgets('Phase C: 360dp narrow screen + 1.5x font scale has zero overflow across all 3 tabs', (tester) async {
+    AppSettingsService().resetForTesting(isChinese: false, mode: AppOperationMode.normal);
+    tester.view.physicalSize = const Size(720, 1280); // 360 x 640 logical dp
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(360, 640),
+          textScaler: TextScaler.linear(1.5),
+        ),
+        child: const WifiGuardianApp(),
+      ),
+    );
     await tester.pumpAndSettle();
-    expect(find.text('Home Wi-Fi Security Guide'), findsOneWidget);
-    await tester.pageBack();
+    expect(tester.takeException(), isNull);
+
+    // Enable Demo Mode & wait for SnackBar to clear before scrolling on 360dp + 1.5x font
+    await tester.tap(find.byTooltip('Modes & Settings'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Presentation Demo Mode'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+
+    final verticalScroll = find
+        .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down)
+        .first;
+    final demoBtn = find.text('Run Demo Home Checkup');
+    await tester.scrollUntilVisible(demoBtn, 180, scrollable: verticalScroll);
+    await tester.ensureVisible(demoBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(demoBtn);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // Traverse Devices & Protect tabs in both English and Chinese under 1.5x scaling
+    await tester.tap(find.text('Devices'));
+    await tester.pumpAndSettle();
+    expect(find.text('Home Devices (8)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Protect'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('中文'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('首页体检'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

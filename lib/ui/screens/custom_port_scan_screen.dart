@@ -1,11 +1,11 @@
-import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../models/security_model.dart';
 import '../../services/app_settings_service.dart';
-import '../../services/network_info_service.dart';
 import '../../services/scanner_service.dart';
 import '../../services/vulnerability_db.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_dialogs.dart';
 
 class CustomPortResult {
   final int port;
@@ -51,11 +51,6 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
   double _timeoutMs = 220.0;
 
   final List<CustomPortResult> _results = [];
-
-  static const Color primaryWarm = Color(0xFF6D4C41);
-  static const Color backgroundWarm = Color(0xFFFAF8F5);
-  static const Color cardWarm = Color(0xFFFFFFFF);
-  static const Color textDark = Color(0xFF3E2723);
 
   @override
   void initState() {
@@ -115,45 +110,8 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
   }
 
   Future<void> _startScan() async {
+    if (_isScanning) return;
     final isZh = AppSettingsService().isChinese;
-    final targetIp = NetworkInfoService.normalizeTargetHost(_ipController.text);
-    if (targetIp == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(isZh
-              ? '请输入有效的 IPv4 地址或主机名（如 192.168.0.1）'
-              : 'Please enter a valid IPv4 address or hostname.'),
-        ),
-      );
-      return;
-    }
-    if (!NetworkInfoService.isAllowedLocalTarget(targetIp)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(isZh
-              ? '合规安全限制：仅允许检测私有家庭局域网 IP（192.168.x.x / 10.x.x.x / .local），禁止扫描公网服务器。'
-              : 'Defensive Home Policy: Only private local Wi-Fi IPs (192.168.x.x / 10.x.x.x / .local) are permitted.'),
-          backgroundColor: Colors.red.shade800,
-        ),
-      );
-      return;
-    }
-    final resolvedAddr =
-        await NetworkInfoService.resolveAllowedLocalTarget(targetIp);
-    if (!mounted) return;
-    if (resolvedAddr == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(isZh
-              ? '无法解析为合法的私有局域网 IP，已拒绝外部目标连接。'
-              : 'Target did not resolve to a private LAN IPv4 address and was blocked.'),
-          backgroundColor: Colors.red.shade800,
-        ),
-      );
-      return;
-    }
-    _ipController.text = targetIp;
-
     final ports = _parsePorts(_portsController.text);
     if (ports.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -168,9 +126,9 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
 
     final runId = ++_runId;
     const int batchSize = 15;
-    final swTotal = Stopwatch()..start();
     final priorSec =
-        ((ports.length / batchSize).ceil() * (_timeoutMs / 1000.0)).clamp(1.0, 120.0);
+        ((ports.length / batchSize).ceil() * (_timeoutMs / 1000.0))
+            .clamp(1.0, 120.0);
     setState(() {
       _isScanning = true;
       _results.clear();
@@ -178,6 +136,21 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
       _totalPorts = ports.length;
       _etaSec = priorSec.round();
     });
+
+    final target = await validateAndResolveLanTarget(
+      context: context,
+      rawInput: _ipController.text,
+      isZh: isZh,
+    );
+    if (!mounted || runId != _runId) return;
+    if (target == null) {
+      setState(() => _isScanning = false);
+      return;
+    }
+    _ipController.text = target.host;
+    final resolvedAddr = target.address;
+
+    final swTotal = Stopwatch()..start();
 
     for (int i = 0; i < ports.length; i += batchSize) {
       if (!mounted || runId != _runId) break;
@@ -241,7 +214,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
           content: Text(isZh
               ? '端口与指纹探测完成：共检查 $_scannedCount 个端口，发现 $openCount 个开放'
               : 'Port & banner probe finished: $openCount open port(s) out of $_scannedCount checked.'),
-          backgroundColor: primaryWarm,
+          backgroundColor: AppColors.primaryWarm,
         ),
       );
     }
@@ -261,18 +234,17 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
     final closedPorts = _results.where((r) => !r.isOpen).toList();
 
     return Scaffold(
-      backgroundColor: backgroundWarm,
+      backgroundColor: AppColors.surfaceWarm,
       appBar: AppBar(
         title: Text(
           widget.initialDeviceName != null
               ? '${isZh ? "端口探测" : "Port Probe"} • ${widget.initialDeviceName}'
               : (isZh ? '自定义端口与指纹扫描' : 'Custom Port & Banner Scanner'),
           style: const TextStyle(
-              fontWeight: FontWeight.bold, fontSize: 17, color: textDark),
+              fontWeight: FontWeight.bold,
+              fontSize: 17,
+              color: AppColors.darkEspresso),
         ),
-        backgroundColor: backgroundWarm,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: primaryWarm),
       ),
       body: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -280,9 +252,9 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
           Container(
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
-              color: cardWarm,
+              color: AppColors.cardWhite,
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xFFEFEBE9)),
+              border: Border.all(color: AppColors.borderWarm),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -290,18 +262,20 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                 Text(
                   isZh ? '目标主机 IPv4 / 域名' : 'Target Host IPv4',
                   style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 14, color: textDark),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                      color: AppColors.darkEspresso),
                 ),
                 const SizedBox(height: 6),
                 TextField(
                   controller: _ipController,
                   enabled: !_isScanning,
                   decoration: InputDecoration(
-                    hintText: 'e.g. 192.168.0.1',
-                    prefixIcon:
-                        const Icon(Icons.computer_rounded, color: primaryWarm),
+                    hintText: isZh ? '例如：192.168.0.1' : 'e.g. 192.168.0.1',
+                    prefixIcon: const Icon(Icons.computer_rounded,
+                        color: AppColors.primaryWarm),
                     filled: true,
-                    fillColor: backgroundWarm,
+                    fillColor: AppColors.surfaceWarm,
                     contentPadding: const EdgeInsets.symmetric(
                         horizontal: 14, vertical: 10),
                     border: OutlineInputBorder(
@@ -310,24 +284,27 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-
                 Text(
                   isZh
                       ? '端口列表或区间（逗号分隔，单次区间上限 500）'
                       : 'Ports or Range (Comma-separated or Range up to 500)',
                   style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 14, color: textDark),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                      color: AppColors.darkEspresso),
                 ),
                 const SizedBox(height: 6),
                 TextField(
                   controller: _portsController,
                   enabled: !_isScanning,
                   decoration: InputDecoration(
-                    hintText: 'e.g. 80, 443, 8080 or 1-100',
-                    prefixIcon:
-                        const Icon(Icons.numbers_rounded, color: primaryWarm),
+                    hintText: isZh
+                        ? '例如：80, 443, 8080 或 1-100'
+                        : 'e.g. 80, 443, 8080 or 1-100',
+                    prefixIcon: const Icon(Icons.numbers_rounded,
+                        color: AppColors.primaryWarm),
                     filled: true,
-                    fillColor: backgroundWarm,
+                    fillColor: AppColors.surfaceWarm,
                     contentPadding: const EdgeInsets.symmetric(
                         horizontal: 14, vertical: 10),
                     border: OutlineInputBorder(
@@ -335,36 +312,38 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                         borderSide: BorderSide.none),
                   ),
                 ),
-
                 const SizedBox(height: 12),
-
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    _buildPresetChip('Web & SSH', '22, 80, 443, 8080, 8443'),
-                    _buildPresetChip('Databases', '3306, 5432, 6379, 27017'),
                     _buildPresetChip(
-                        'IoT & Cameras', '554, 1883, 1900, 2323, 8000, 8081, 37777'),
-                    _buildPresetChip('Remote Admin', '22, 23, 445, 3389, 5900'),
-                    _buildPresetChip('Top 1-100', '1-100'),
+                        isZh ? '网页与 SSH' : 'Web & SSH', '22, 80, 443, 8080, 8443'),
+                    _buildPresetChip(
+                        isZh ? '数据库端口' : 'Databases', '3306, 5432, 6379, 27017'),
+                    _buildPresetChip(
+                        isZh ? 'IoT 与摄像头' : 'IoT & Cameras',
+                        '554, 1883, 1900, 2323, 8000, 8081, 37777'),
+                    _buildPresetChip(
+                        isZh ? '远程管理' : 'Remote Admin', '22, 23, 445, 3389, 5900'),
+                    _buildPresetChip(isZh ? '常用 1-100' : 'Top 1-100', '1-100'),
                   ],
                 ),
-
                 const SizedBox(height: 14),
-
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Flexible(
                       child: Text(isZh ? '单端口连接超时：' : 'Socket Connect Timeout:',
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 13, color: textDark)),
+                          style: const TextStyle(
+                              fontSize: 13, color: AppColors.darkEspresso)),
                     ),
                     const SizedBox(width: 8),
                     Text('${_timeoutMs.toInt()} ms',
                         style: const TextStyle(
-                            fontWeight: FontWeight.bold, color: primaryWarm)),
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.primaryWarm)),
                   ],
                 ),
                 Slider(
@@ -372,18 +351,18 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                   min: 50,
                   max: 1000,
                   divisions: 19,
-                  activeColor: primaryWarm,
+                  activeColor: AppColors.primaryWarm,
                   inactiveColor: Colors.grey.shade300,
                   onChanged:
                       _isScanning ? null : (v) => setState(() => _timeoutMs = v),
                 ),
-
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor:
-                          _isScanning ? Colors.red.shade700 : primaryWarm,
+                      backgroundColor: _isScanning
+                          ? AppColors.dangerRed
+                          : AppColors.primaryWarm,
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
@@ -428,7 +407,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                                   style: const TextStyle(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
-                                    color: primaryWarm,
+                                    color: AppColors.primaryWarm,
                                   ),
                                 ),
                               ),
@@ -438,7 +417,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                                 style: const TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.bold,
-                                  color: textDark,
+                                  color: AppColors.darkEspresso,
                                 ),
                               ),
                             ],
@@ -449,9 +428,9 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                             child: LinearProgressIndicator(
                               value: animVal,
                               minHeight: 7,
-                              backgroundColor: const Color(0xFFEFEBE9),
+                              backgroundColor: AppColors.warmCream,
                               valueColor: const AlwaysStoppedAnimation<Color>(
-                                  primaryWarm),
+                                  AppColors.primaryWarm),
                             ),
                           ),
                         ],
@@ -462,19 +441,21 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
               ],
             ),
           ),
-
           const SizedBox(height: 16),
-
           if (_results.isNotEmpty) ...[
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Flexible(
                   child: Text(
-                    'Results (${openPorts.length} Open, ${closedPorts.length} Closed)',
+                    isZh
+                        ? '探测结果（${openPorts.length} 个开放，${closedPorts.length} 个关闭）'
+                        : 'Results (${openPorts.length} Open, ${closedPorts.length} Closed)',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 15, color: textDark),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: AppColors.darkEspresso),
                   ),
                 ),
                 if (_isScanning)
@@ -482,12 +463,11 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                     width: 16,
                     height: 16,
                     child: CircularProgressIndicator(
-                        strokeWidth: 2, color: primaryWarm),
+                        strokeWidth: 2, color: AppColors.primaryWarm),
                   ),
               ],
             ),
             const SizedBox(height: 10),
-
             if (openPorts.isNotEmpty)
               ...openPorts.map((r) {
                 final vuln = r.vulnerability;
@@ -497,7 +477,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                     : const Color(0xFFC8E6C9);
                 final bgColor = isRisky
                     ? const Color(0xFFFFF8F2)
-                    : const Color(0xFFE8F5E9);
+                    : AppColors.safeGreenBg;
 
                 return Container(
                   margin: const EdgeInsets.only(bottom: 8),
@@ -518,19 +498,21 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                                 ? Icons.warning_amber_rounded
                                 : Icons.lock_outline_rounded,
                             color: isRisky
-                                ? const Color(0xFFD97706)
-                                : Colors.green.shade700,
+                                ? AppColors.warnAmber
+                                : AppColors.safeGreen,
                             size: 20,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Port ${r.port} (${r.service})',
+                              isZh
+                                  ? '端口 ${r.port} (${r.service})'
+                                  : 'Port ${r.port} (${r.service})',
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 14,
-                                color: textDark,
+                                color: AppColors.darkEspresso,
                               ),
                             ),
                           ),
@@ -546,11 +528,11 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
-                                color: const Color(0xFFC53030),
+                                color: AppColors.dangerRed,
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
-                                '${vuln.riskLevel.displayName} • CVSS ${vuln.cvssScore}',
+                                '${vuln.riskLevel.localizedName(isZh)} • CVSS ${vuln.cvssScore}',
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 9.5,
@@ -563,12 +545,12 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                                 horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
                               color: isRisky
-                                  ? const Color(0xFFD97706)
-                                  : Colors.green.shade700,
+                                  ? AppColors.warnAmber
+                                  : AppColors.safeGreen,
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              'OPEN • ${r.latencyMs}ms',
+                              '${isZh ? "开放" : "OPEN"} • ${r.latencyMs}ms',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 10.5,
@@ -581,11 +563,11 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                       if (r.banner != null && r.banner!.isNotEmpty) ...[
                         const SizedBox(height: 5),
                         Text(
-                          'Banner: ${r.banner}',
+                          '${isZh ? "服务指纹" : "Banner"}: ${r.banner}',
                           style: const TextStyle(
                             fontSize: 11,
                             fontFamily: 'monospace',
-                            color: primaryWarm,
+                            color: AppColors.primaryWarm,
                           ),
                         ),
                       ],
@@ -593,11 +575,12 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                   ),
                 );
               }),
-
             if (closedPorts.isNotEmpty)
               ExpansionTile(
                 title: Text(
-                  '${closedPorts.length} Closed / Filtered Ports',
+                  isZh
+                      ? '${closedPorts.length} 个已关闭 / 被防火墙拦截的端口'
+                      : '${closedPorts.length} Closed / Filtered Ports',
                   style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
                 ),
                 initiallyExpanded: false,
@@ -605,7 +588,7 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: cardWarm,
+                      color: AppColors.cardWhite,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Wrap(
@@ -614,8 +597,11 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
                       children: closedPorts
                           .map((r) => Chip(
                                 visualDensity: VisualDensity.compact,
-                                backgroundColor: backgroundWarm,
-                                label: Text('Port ${r.port} (closed)',
+                                backgroundColor: AppColors.surfaceWarm,
+                                label: Text(
+                                    isZh
+                                        ? '端口 ${r.port} (关闭)'
+                                        : 'Port ${r.port} (closed)',
                                     style: TextStyle(
                                         fontSize: 11,
                                         color: Colors.grey.shade600)),
@@ -636,11 +622,13 @@ class _CustomPortScanScreenState extends State<CustomPortScanScreen> {
     return ActionChip(
       label: Text(label,
           style: TextStyle(
-              fontSize: 12, color: isSelected ? Colors.white : textDark)),
-      backgroundColor: isSelected ? primaryWarm : backgroundWarm,
+              fontSize: 12,
+              color: isSelected ? Colors.white : AppColors.darkEspresso)),
+      backgroundColor:
+          isSelected ? AppColors.primaryWarm : AppColors.surfaceWarm,
       elevation: 0,
       side: BorderSide(
-          color: isSelected ? primaryWarm : const Color(0xFFD7CCC8)),
+          color: isSelected ? AppColors.primaryWarm : AppColors.outlineWarm),
       onPressed: _isScanning ? null : () => _applyPreset(ports),
     );
   }

@@ -5,6 +5,7 @@ import '../../services/scanner_service.dart';
 import '../../services/history_service.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/local_ai_service.dart';
+import '../widgets/app_dialogs.dart';
 import '../widgets/vulnerability_card.dart';
 import 'custom_port_scan_screen.dart';
 import 'ping_diagnostic_screen.dart';
@@ -64,67 +65,23 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
   }
 
   Future<void> _showRenameDialog(bool isZh) async {
-    final controller = TextEditingController(text: _currentDevice.displayName);
-    final newName = await showDialog<String>(
+    final newName = await showDeviceRenameDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        scrollable: true,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-          isZh ? '给家庭设备起个好记的名字' : 'Customize Device Name',
-          style: const TextStyle(
-              fontSize: 16, fontWeight: FontWeight.bold, color: deepMocha),
-        ),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: isZh ? '例如：客厅摄像头 / 爸妈的电视' : 'e.g. Living Room Camera',
-            hintStyle: const TextStyle(fontSize: 13, color: Color(0xFFA1887F)),
-            filled: true,
-            fillColor: warmCream,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide.none,
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(isZh ? '取消' : 'Cancel',
-                style: const TextStyle(color: softBrown)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: primaryWarm,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: Text(isZh ? '保存名称' : 'Save Name',
-                style: const TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
+      device: _currentDevice,
+      isZh: isZh,
     );
-
-    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
-    if (!mounted) return;
-    if (newName != null) {
-      setState(() {
-        if (newName.isEmpty) {
-          _currentDevice = _currentDevice.copyWith(clearCustomAlias: true);
-        } else {
-          _currentDevice = _currentDevice.copyWith(customAlias: newName);
-        }
-      });
-      if (!widget.isDemoMode) {
-        _historyService.setCustomAlias(_currentDevice.ip, newName);
+    if (!mounted || newName == null) return;
+    setState(() {
+      if (newName.isEmpty) {
+        _currentDevice = _currentDevice.copyWith(clearCustomAlias: true);
+      } else {
+        _currentDevice = _currentDevice.copyWith(customAlias: newName);
       }
-      _notifyParent();
+    });
+    if (!widget.isDemoMode) {
+      _historyService.setCustomAlias(_currentDevice.ip, newName);
     }
+    _notifyParent();
   }
 
   void _toggleTrustStatus(bool isZh) {

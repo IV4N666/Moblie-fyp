@@ -16,6 +16,7 @@ class SecurityScoringService {
   /// score weighted by critical exposure and excessive unidentified endpoints).
   static NetworkAuditResult evaluateNetworkHealth({
     required String subnet,
+    int prefixLength = 24,
     required String localIp,
     required String gatewayIp,
     required String wifiSsid,
@@ -24,6 +25,7 @@ class SecurityScoringService {
     if (devices.isEmpty) {
       return NetworkAuditResult(
         subnet: subnet,
+        prefixLength: prefixLength,
         localIp: localIp,
         gatewayIp: gatewayIp,
         wifiSsid: wifiSsid,
@@ -92,6 +94,7 @@ class SecurityScoringService {
 
     return NetworkAuditResult(
       subnet: subnet,
+      prefixLength: prefixLength,
       localIp: localIp,
       gatewayIp: gatewayIp,
       wifiSsid: wifiSsid,

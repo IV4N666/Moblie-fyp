@@ -164,6 +164,7 @@ class SecurityVulnerability {
 
 class NetworkAuditResult {
   final String subnet;
+  final int prefixLength;
   final String localIp;
   final String? gatewayIp;
   final String? wifiSsid;
@@ -175,6 +176,7 @@ class NetworkAuditResult {
 
   NetworkAuditResult({
     required this.subnet,
+    this.prefixLength = 24,
     required this.localIp,
     this.gatewayIp,
     this.wifiSsid,
@@ -185,6 +187,7 @@ class NetworkAuditResult {
     required this.allIssues,
   }) : tier = tier ?? SecurityTierExtension.fromScore(overallScore);
 
+  String get cidrLabel => '$subnet.0/$prefixLength';
   String get scoreHealthRating => tier.displayName;
   String get scoreDescription => tier.description;
 

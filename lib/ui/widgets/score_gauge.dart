@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../models/security_model.dart';
 import '../../services/app_settings_service.dart';
+import '../theme/app_theme.dart';
 
 class ScoreGauge extends StatelessWidget {
   final int score;
@@ -12,27 +13,11 @@ class ScoreGauge extends StatelessWidget {
     this.size = 180,
   });
 
-  Color _getScoreColor(int s) {
-    if (s >= 90) return const Color(0xFF2D6A4F); // Soft Forest Green
-    if (s >= 75) return const Color(0xFF52796F); // Gentle Muted Sage
-    if (s >= 60) return const Color(0xFFC88A2E); // Warm Honey Amber
-    if (s >= 40) return const Color(0xFFD97706); // Warm Terracotta Cinnamon
-    return const Color(0xFFC53030);              // Soft Brick Rose
-  }
-
-  Color _getScoreBgColor(int s) {
-    if (s >= 90) return const Color(0xFFE8F5E9);
-    if (s >= 75) return const Color(0xFFE0F2F1);
-    if (s >= 60) return const Color(0xFFFFF8E1);
-    if (s >= 40) return const Color(0xFFFFF3E0);
-    return const Color(0xFFFFEBEE);
-  }
-
   @override
   Widget build(BuildContext context) {
     final isZh = AppSettingsService().isChinese;
-    final color = _getScoreColor(score);
-    final bgColor = _getScoreBgColor(score);
+    final color = AppColors.scoreColor(score);
+    final bgColor = AppColors.scoreBgColor(score);
     final tier = SecurityTierExtension.fromScore(score);
     final label = tier.localizedName(isZh);
 

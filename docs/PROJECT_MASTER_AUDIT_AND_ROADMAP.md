@@ -350,11 +350,11 @@ flowchart LR
 - [x] 在 CI 图标生成前自动对 `app_icon_foreground.png` 执行四角洪泛透明化（保留盾牌内部白色 Wi-Fi 图标 100% 不透明），彻底解决自适应图标白底裁切问题；在 `DashboardScreen` 新增符合 Google Play 规范的定位权限前置大白话说明弹窗（同时为授权声明弹窗补 `scrollable: true`）
 - [x] 升级持久化存储为 `AppStoragePaths`（Android 原生 `Context.getFilesDir()` + 自动迁移旧 `app_flutter/` 文件、桌面端私有目录告别 `/tmp`、队列化异步原子 `.tmp -> rename` 写盘 + 损坏 JSON 自恢复），并在 `HistoryService` 实现按 `NetworkContext.networkKey`（SSID + CIDR）分桶隔离防酒店/家庭跨网污染 + 补齐 Phase B 全套回归测试
 
-### Phase C：普通人 UX 极简重构与 100% 双语（3–5 天）
-- [ ] 拆解 `dashboard_screen.dart` → `ScanController` + 3-Tab 导航壳 + 精简 AppBar（48dp 无障碍触控）+ 5 个高频 Chip
-- [ ] 统一 `lib/ui/theme/app_theme.dart`，`CardTheme` 升级兼容 Flutter 3.29+
-- [ ] 接入 `gen-l10n` ARB，补齐专家面板、自定义端口、Ping、4 格式导出报告的 100% 中英双语
-- [ ] 拆分 `test/smoke_test.dart`，补齐 **360dp + 1.5x 字号溢出测试、损坏 JSON 恢复测试、Kotlin Watchdog 单测**
+### Phase C：普通人 UX 极简重构与 100% 双语（✅ 2026-12-26 已全部完成）
+- [x] 重构 `DashboardScreen` 为普通人极简 **3-Tab 导航架构**（`首页体检` / `家里设备` / `防护与报告`）、精简 48dp 无障碍 AppBar + 统一「模式与设置」弹窗、5 个高频筛选 Chip + 紧凑「按类型筛选」菜单、家庭模式隐藏 `/24`/`MHz` 术语、移除误触下拉重扫
+- [x] 建立统一视觉主题 [app_theme.dart](file:///c:/Users/Ivan/Downloads/FYP%20-%20Phone%20Edition/Moblie-fyp/lib/ui/theme/app_theme.dart) 与共享弹窗/校验工具 [app_dialogs.dart](file:///c:/Users/Ivan/Downloads/FYP%20-%20Phone%20Edition/Moblie-fyp/lib/ui/widgets/app_dialogs.dart)（去重 2 套改名弹窗与 2 套局域网校验逻辑，兼容 Flutter 3.22）
+- [x] 补齐专家面板、自定义端口、Ping 诊断与全部 4 格式导出报告（Markdown/HTML/JSON/CSV）**100% 中英双语** + 真实 CIDR 子网展示 + **脱敏分享模式（隐藏 Wi-Fi 名、MAC 尾号与家人备注）**
+- [x] 升级 `test/smoke_test.dart` 覆盖 3-Tab 全流程、脱敏/中文报告单测与 **360dp 窄屏 + 1.5x 字号零溢出无障碍测试**
 
 ### Phase D：模块化知识库与移动端高价值新特性（长期演进，纯独立 App）
 - [ ] 抽离 `assets/knowledge/*.json`（含 3,000+ OUI 库与随机 MAC 显式提示徽章）与 `LanPlatformAdapter` + 协议插件体系

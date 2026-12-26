@@ -62,6 +62,7 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
       final ctx = widget.networkContext;
       final nextAudit = SecurityScoringService.evaluateNetworkHealth(
         subnet: ctx?.subnetPrefix ?? _auditResult.subnet,
+        prefixLength: ctx?.prefixLength ?? _auditResult.prefixLength,
         localIp: ctx?.localIp ?? _auditResult.localIp,
         gatewayIp: ctx?.gatewayIp ?? _auditResult.gatewayIp ?? '${_auditResult.subnet}.1',
         wifiSsid: widget.isDemoMode
@@ -511,6 +512,7 @@ class _ScanSummaryScreenState extends State<ScanSummaryScreen> {
                   final ctx = widget.networkContext;
                   final nextAudit = SecurityScoringService.evaluateNetworkHealth(
                     subnet: ctx?.subnetPrefix ?? _auditResult.subnet,
+                    prefixLength: ctx?.prefixLength ?? _auditResult.prefixLength,
                     localIp: ctx?.localIp ?? _auditResult.localIp,
                     gatewayIp: ctx?.gatewayIp ?? _auditResult.gatewayIp ?? '${_auditResult.subnet}.1',
                     wifiSsid: widget.isDemoMode
