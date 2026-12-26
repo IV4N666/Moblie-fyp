@@ -16,7 +16,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'zulu'
           java-version: '17'
@@ -126,14 +126,12 @@ jobs:
 
       - name: Prepare Transparent Adaptive Launcher Icon Foreground
         run: |
-          python3 - <<'PY'
+          if ! /usr/bin/python3 -c "import PIL" 2>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+          fi
+          /usr/bin/python3 - <<'PY'
           import collections, pathlib
-          try:
-              from PIL import Image
-          except ImportError:
-              import subprocess, sys
-              subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "--break-system-packages", "pillow"])
-              from PIL import Image
+          from PIL import Image
 
           src = pathlib.Path("assets/icons/app_icon_foreground.png")
           if not src.exists():
