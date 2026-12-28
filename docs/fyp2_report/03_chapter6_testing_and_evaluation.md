@@ -1,210 +1,236 @@
 # Chapter 6: Testing and Evaluation
 
-The purpose of this chapter is to validate the reliability, accuracy, security boundaries, machine learning performance, and end-user usability of the completed *Wi-Fi Security Guardian* application. Following the Cybersecurity project evaluation framework, testing was carried out across seven stages: unit testing, integration testing, system testing, security testing, compliance testing, on-device AI model evaluation, and usability/acceptance testing.
-
----
-
 ## 6.1 Unit Testing
 
-Unit testing was conducted using Dart and Flutter's automated testing framework (`flutter test --no-pub`) defined in `test/smoke_test.dart`, integrated directly into the GitHub Actions CI pipeline alongside the static analysis gate (`flutter analyze --no-pub --no-fatal-infos`). Every core module was tested independently before end-to-end integration.
+To ensure that every core networking parser, scoring rule, security guard, persistence routine, and machine learning inference path behaves deterministically across code revisions, an automated unit and regression test suite (`test/smoke_test.dart`, 1,441 lines) was engineered and executed via `flutter test` on every commit through GitHub Actions CI.
 
-### 6.1.1 Test Plan
+### 6.1.1 Unit Test Plan
 
-Table 6.1 outlines the unit test plan covering all core software modules.
+Table 6.1 outlines the 14 unit test cases (`UT-01` to `UT-14`) organised across the five top-level unit test blocks in `test/smoke_test.dart`.
 
-**Table 6.1: Unit Test Plan**
+*Table 6.1: Unit Test Plan (`UT-01` to `UT-14`)*
 
-| Module | No. | Test ID | Function Under Test | Verification Method |
-| :--- | :---: | :---: | :--- | :--- |
-| Security Scoring | 1 | UT-01 | Monotonic 0–100 penalty scoring & 5-tier classification | Automated unit test |
-| Vendor & Naming | 2 | UT-02 | MAC OUI lookup, boundary-safe vendor inference, & hex/UUID filtering | Automated unit test |
-| Network & CIDR | 3 | UT-03 | Wi-Fi interface priority, `/24` & `/22` mesh CIDR math, 2.4/5/6 GHz band labels | Automated unit test |
-| Protocol Parsers | 4 | UT-04 | mDNS QU-bit PTR, UPnP XML, NetBIOS, Xiaomi miIO, TP-Link Kasa XOR, WS-Discovery | Automated unit test |
-| Anti-Piggybacking | 5 | UT-05 | Baseline snapshot diff for newly joined untrusted devices & newly exposed ports | Automated unit test |
-| Defensive Guard | 6 | UT-06 | RFC 1918 Private-LAN target guard blocking public Internet IPs/domains | Automated unit test |
-| On-Device AI & XAI | 7 | UT-07 | 32-tree Random Forest v2.0 loading, 18-feature extraction, inference & Tree-Path XAI | Automated unit test |
-| Gateway & DNS | 8 | UT-08 | Router HTTP/HTTPS admin check & RFC 2606 `.invalid` DNS hijack classification | Automated unit test |
-| Report & Jitter | 9 | UT-09 | RFC 4180 CSV/Markdown escaping, HTML/JSON export & RFC 3550 ping jitter | Automated unit test |
-| Background Watchdog | 10 | UT-10 | Watchdog persistence toggle (`AppSettingsService`) | Automated unit test |
+| Module | No | Test ID | Function / Capability Under Test | Test Date |
+| :--- | :-: | :---: | :--- | :---: |
+| Security Scoring | 1 | `UT-01` | Device penalty ordering & monotonic network score improvement | CI Automated |
+| Security Scoring | 2 | `UT-02` | Anti-dilution network score ceilings (`CRITICAL <= 69`, `HIGH <= 84`) | CI Automated |
+| Network Info & CIDR | 3 | `UT-03` | Wi-Fi interface prioritisation (`wlan0` vs. cellular/VPN) & `/22` mesh CIDR math | CI Automated |
+| Security Guards | 4 | `UT-04` | Strict RFC 1918 local target guard (blocking decimal/hex/octal/IPv6/userinfo) | CI Automated |
+| LAN Discovery & Naming | 5 | `UT-05` | TCP RST liveness, 6-protocol naming (DNS-PTR, mDNS QU, UPnP, NetBIOS, HTML) | CI Automated |
+| IoT Broadcast Parsers | 6 | `UT-06` | Xiaomi miIO, TP-Link Kasa XOR, WS-Discovery (Windows/ONVIF/WSD), CoAP | CI Automated |
+| Vendor & OUI Registry | 7 | `UT-07` | 274-entry universal unicast OUI invariant (`firstByte & 0x03 == 0`) & Private MAC | CI Automated |
+| Gateway & DNS Audit | 8 | `UT-08` | Same-host HTTPS redirect guard, non-443 redirect, RFC 2606 & IPv6 DNS check | CI Automated |
+| Hidden Camera Sniffer | 9 | `UT-09` | One-finding-per-host deduplication & non-camera workstation false-positive guard | CI Automated |
+| Anti-Piggybacking & Storage | 10 | `UT-10` | Per-network `networkKey` isolation, atomic write, v1 migration, Scan 3 & MAC spoof | CI Automated |
+| On-Device AI v2.1 | 11 | `UT-11` | Pure-JSON 32-tree RF v2.1 inference, anti-shortcut regressions & XAI normalisation | CI Automated |
+| Report Export & Sanitisation | 12 | `UT-12` | Bilingual EN/中文, Privacy Redaction, CSV formula & Markdown XSS sanitisation | CI Automated |
+| Wi-Fi Radio & Channels | 13 | `UT-13` | WPA3/WPA2/WEP/OPEN grading, Android 10–11 fallback & channel recommendation | CI Automated |
+| Guest Wi-Fi QR & Ping | 14 | `UT-14` | ZXing WIFI QR escaping (`\ ; , : "`), 12-char CSPRNG password & Ping jitter | CI Automated |
 
-### 6.1.2 Test Data
+### 6.1.2 Unit Test Data
 
-Table 6.2 summarises the representative test inputs used to verify both normal and edge-case conditions.
+Table 6.2 summarises the representative valid, boundary, and adversarial test inputs executed against each unit.
 
-**Table 6.2: Unit Test Data Summary**
+*Table 6.2: Unit Test Data Summary*
 
-| Module | Test ID | Relevant Test Data |
-| :--- | :---: | :--- |
-| Security Scoring | UT-01 | 8-device smart-home testbed (`192.168.1.0/24`); IP camera with Telnet `:23`, HTTP `:80`, RTSP `:554` before/after remediation |
-| Vendor & Naming | UT-02 | MAC `1C:61:FB:11:22:33` (TP-Link), `00:00:00:00:00:00` (rejected), Spotify hex `f896da3be1b2525b` (rejected), `unifi-TV` UPnP XML, `TTL=128` Windows ping |
-| Network & CIDR | UT-03 | `wlan0` vs `rmnet_data0`/`tun0`; `/24` (`254` hosts) vs `/22` Deco mesh (`192.168.70.15/22`, `1022` hosts); `2437/5180/6115 MHz` |
-| Protocol Parsers | UT-04 | Real captured Xiaomi miIO hex reply (`21310020...`), TP-Link Kasa XOR packet (`{"system":{"get_sysinfo":{}}}`), WS-Discovery ONVIF XML, RFC 1035 compressed DNS-PTR bytes |
-| Anti-Piggybacking | UT-05 | Scan 1 baseline (`192.168.0.1`) vs Scan 2 adding `192.168.0.208` (Guest Phone) and opening Telnet `:23` on router |
-| Defensive Guard | UT-06 | Allowed: `192.168.0.1`, `10.0.0.5`, `printer.local`; Blocked: `8.8.8.8`, `google.com`, `999.168.0.1` |
-| On-Device AI & XAI | UT-07 | Bundled `assets/models/iot_ai_forest.json` (32 trees, v2.0); clean mobile phone & benign Smart TV vs single-port Mirai (`:2323`, CVSS `0`), Redis PC (`:6379`), and compromised IP camera (`:23, :80, :554`, CVSS `9.8`) |
-| Gateway & DNS | UT-08 | Cleartext HTTP-only + `nxdomainHijacked=true` vs HTTPS-redirected + `1.1.1.1`/`8.8.8.8` vs unknown external DNS `45.90.28.190` |
-| Report & Jitter | UT-09 | `Samsung Smart TV 65"`, `TV | Living Room`, ping latencies `[10ms, 20ms, 14ms]` |
-| Background Watchdog | UT-10 | Boolean toggle sequence `false -> true -> false` in `AppSettingsService` |
+| Module | Test ID | Function | Relevant Test Data |
+| :--- | :---: | :--- | :--- |
+| Security Scoring | `UT-01` | `evaluateNetworkHealth` | 8-device Demo testbed (`192.168.1.0/24`); printer ports `80` (-20) & `9100` (-10); camera fix removing `23/554/80` |
+| Security Scoring | `UT-02` | Anti-dilution caps | 19 clean hosts + 1 Telnet `:23` Critical host (20 total); 19 clean + 1 Hikvision `:8000` High host |
+| Network Info & CIDR | `UT-03` | `NetworkContext` | `wlan0` (`192.168.1.25`) vs. `rmnet_data0` / `tun0`; mesh `192.168.70.15/22` (`gw .68.1`, `1,022` hosts); invalid mask `255.255.0.255` |
+| Security Guards | `UT-04` | `isAllowedLocalTarget` | Blocked: `8.8.8.8`, `google.com`, `134744072`, `0x08080808`, `010.010.010.010`, `2001:4860:4860::8888`, `http://192.168.0.1@evil.com`; Allowed: `192.168.0.1`, `printer.local` |
+| LAN Discovery & Naming | `UT-05` | `LanIdentityService` | `errno 111`/`10061` RST vs. `110` timeout; mDNS QU `0x80`; UPnP `<friendlyName>unifi-TV</friendlyName>`; Spotify hex `f896da3be1b2525b`; Ping `TTL=128` |
+| IoT Broadcast Parsers | `UT-06` | Binary decoders | Real captured miIO hex `21310020...2c93ff48...`; Kasa XOR payload; ONVIF `Tapo_C200`; WSD `PrintDeviceType`; 21-byte CoAP NON `0x50` |
+| Vendor & OUI Registry | `UT-07` | `VendorLookupService` | All 274 OUI keys (`00:80:77` Brother, `48:B0:2D` NVIDIA, `40:3F:8C` TP-Link); randomised `FA:8F:E6:11:22:33`; `HP-Pavilion-15` vs. printer |
+| Gateway & DNS Audit | `UT-08` | `GatewaySecurityService` | Redirect `https://192.168.0.1:8443/login` vs. spoofed `https://192.168.0.99/login`; IPv6 DNS `2606:4700:4700::1111`, `fe80::1`, `fd12:3456::1`, `f000::1` |
+| Hidden Camera Sniffer | `UT-09` | `analyzeFromInventory` | Dual-port `Tapo-Cam` (`554` + `8000`) alongside developer laptop `Dev-Laptop` (`8000` + `8081`) |
+| Anti-Piggybacking & Storage | `UT-10` | `HistoryService` | `home-5g\|192.168.1.0/24` vs. `hotel-guest\|192.168.1.0/24`; legacy v1 JSON; truncated `{corrupt`; Scan 2 & 3 stranger; spoofed router MAC `DE:AD:BE:EF:00:01` |
+| On-Device AI v2.1 | `UT-11` | `LocalAiForest.predict` | Bundled `assets/models/iot_ai_forest.json` (32 trees, 18 features); single-port Mirai `:2323`; MacBook AirPlay+Redis; NAS 5-safe+Telnet; clean Cloud Camera |
+| Report Export & Sanitisation | `UT-12` | `ReportExportService` | `=HYPERLINK(...)`, `+cmd\|/C calc`, `<script>alert(\`x\`)</script>`; `Home-Secret-WiFi`, `AA:BB:CC:DD:EE:FF`, `"Mom's Personal iPhone"` with `redactPrivacy: true` |
+| Wi-Fi Radio & Channels | `UT-13` | `WifiRadioService` | `WPA3`, `OWE`, `WPA2`, `WEP`, `OPEN`; `[WPA2-PSK-CCMP][RSN-SAE-CCMP][ESS]`; Demo Ch 6 crowded scenario (6 neighbour APs); Android 10–11 fallback |
+| Guest Wi-Fi QR & Ping | `UT-14` | `GuestWifiQrPayload` & `Ping` | SSID `Home;Wi:Fi,"1"`, Password `P@ss\word;1`, `hidden: true`; empty password `nopass`; Ping samples `[10, 20, 14] ms` |
 
-### 6.1.3 Test Results
+### 6.1.3 Unit Test Results
 
-Table 6.3 presents the unit test outcomes executed automatically via `flutter test --no-pub`. All 10 unit test groups passed with zero failures and zero static analysis warnings.
+Table 6.3 documents the expected versus actual outcomes verified by `flutter test --no-pub` in CI.
 
-**Table 6.3: Unit Testing Results**
+*Table 6.3: Unit Test Results and Evaluation*
 
-| Test ID | Test Case | Expected Result | Actual Result | Status |
+| Test ID | Test Case | Expected Results | Actual Results | Evaluation |
 | :---: | :--- | :--- | :--- | :---: |
-| UT-01 | Deterministic 0–100 scoring & remediation delta | Initial score in `60–74` (`FAIR`); fixing camera increases score into `GOOD` tier | Score rose monotonically from `FAIR` to `GOOD` after camera ports cleared | Pass |
-| UT-02 | MAC OUI, privacy placeholder & noisy name filtering | TP-Link resolved; `00:00:00:00:00:00` and hex ID rejected; `unifi-TV` kept; `TTL=128` mapped to Windows PC | All vendor, MAC, and naming assertions matched expected output | Pass |
-| UT-03 | Interface priority, `/22` mesh CIDR & Wi-Fi band | `wlan0` outranks cellular/VPN; `/22` yields `1022` hosts & includes `.68.55`; `5180 MHz` -> `5 GHz • 866 Mbps` | Exact host counts and radio summary labels produced | Pass |
-| UT-04 | Multi-protocol binary & XML parsers | Xiaomi miIO, Kasa XOR JSON, ONVIF WS-Discovery, UPnP, NetBIOS, and mDNS PTR decoded accurately | All 6 protocol parsers extracted exact vendor, model, and hostname fields | Pass |
-| UT-05 | Anti-piggybacking baseline diff | Scan 2 flags `192.168.0.208` as new untrusted IP and raises 1 newly exposed port alert | `newUntrustedIps` contained `.208` and `newlyExposedPortAlerts.length == 1` | Pass |
-| UT-06 | Private-LAN target guard | Private LAN / `.local` return `true`; public IP `8.8.8.8` and `google.com` return `false` | Public Internet targets cleanly rejected; private LAN targets permitted | Pass |
-| UT-07 | 32-tree Random Forest v2.0 & Tree-Path XAI | 32 trees loaded; phone & benign TV -> `normal` (`<0.15`); single-port Mirai/Redis & camera -> `critical` (`>=0.65–0.70`, drivers sum to `1.0`) | Clean phone & TV classified `normal` (`0.00`), Mirai/Redis/camera `critical`, bilingual XAI drivers summed to `1.00` | Pass |
-| UT-08 | Gateway HTTPS & DNS hijack evaluator | HTTP-only + hijacked -> `hasRisk=true`; HTTPS + `1.1.1.1` -> `hasRisk=false`; `45.90.28.190` -> `unknownExternal` | All three gateway and DNS states classified accurately | Pass |
-| UT-09 | Report escaping & RFC 3550 jitter | CSV quotes escaped, Markdown pipe escaped, HTML/JSON valid, jitter equals `8.0 ms` | All report strings and `jitterMs == 8.0` matched exactly | Pass |
-| UT-10 | Watchdog state toggle | `watchdogEnabled` toggles cleanly `false -> true -> false` | State persisted and notified listeners without error | Pass |
-
----
+| `UT-01` | Demo scoring & monotonic remediation | Initial `60–74` (`FAIR`); printer ranks `:80` before `:9100`; fixing camera lifts tier to `GOOD` | Exact range `60–74` (`FAIR`); `:80` ranked first; improved score rose cleanly to `GOOD` | **PASS** |
+| `UT-02` | Anti-dilution caps on 20-host network | Critical host caps score `<= 69` (`FAIR`); High host caps score `<= 84` | Verified `<= 69` (`FAIR`) and `<= 84` across 20-host dilution test | **PASS** |
+| `UT-03` | Interface scoring & `/22` CIDR math | `wlan0` outranks `rmnet`/`tun0`; `/22` yields `1,022` hosts & broadcast `.71.255`; non-contiguous mask defaults to `/24` | All interface, boundary exclusion (`.0`/`.255`), and `/22` assertions matched | **PASS** |
+| `UT-04` | Private-LAN target guard | Blocks all 7 bypass encodings; allows RFC 1918, `127.0.0.1`, and `.local` | All public/integer/octal/IPv6/userinfo bypasses rejected; LAN targets permitted | **PASS** |
+| `UT-05` | Liveness & 6-protocol naming | RST confirms alive; mDNS QU `0x80` set; UPnP `unifi-TV` wins over Spotify hex; TTL 128 -> Windows PC | All socket error codes, DNS/UPnP/NetBIOS/HTML decoders, and TTL heuristics passed | **PASS** |
+| `UT-06` | IoT broadcast & DNS safety | miIO ID `2C93FF48`, Kasa JSON, ONVIF `Tapo_C200`, WSD printer, CoAP `0x50`; DNS pointer loop returns `null` | All packet parsers and truncation/loop guards matched exact byte expectations | **PASS** |
+| `UT-07` | 274 OUI invariants & Private MAC | `>= 220` OUIs (274 actual), 100% `(firstByte & 0x03) == 0`; `FA:8F:E6` flagged randomised | 274/274 universal unicast keys passed; Brother & NVIDIA matched; `HP-Pavilion-15` -> PC | **PASS** |
+| `UT-08` | Gateway HTTPS & IPv6 DNS | Same-host `:8443` redirect accepted; `.99` rejected; IPv6 Cloudflare/ULA/link-local classified accurately | All same-host, non-443, and IPv4/IPv6 DNS assertions passed | **PASS** |
+| `UT-09` | Camera deduplication | 1 finding for `Tapo-Cam` (prioritising `:554`), 0 false alerts on `Dev-Laptop` | Returned exactly 1 camera (`192.168.0.60:554`) and excluded `Dev-Laptop` | **PASS** |
+| `UT-10` | Per-network storage & anti-piggybacking | Hotel bucket empty; v1 migrates; corrupt JSON recovers; Scan 3 keeps stranger; MAC spoof alerts | All bucket isolation, atomic disk round-trip, recovery, and spoof checks passed | **PASS** |
+| `UT-11` | RF v2.1 inference & anti-shortcut | 32 trees loaded; phone/TV/cloud-cam `normal`; Mirai/Redis/MacBook/NAS `critical`; XAI shares sum to `1.0` | All normal/critical classes, confidence floors, and XAI shares (`±0.01`) passed | **PASS** |
+| `UT-12` | Bilingual & privacy-redacted reports | CSV prefixes formulas with `'`; Markdown strips `<script>`; Privacy Mode hides SSID/alias & masks MAC `AA:BB:CC:**:**:**` | All 4 formats (`MD`, `HTML`, `JSON`, `CSV`) verified clean and properly redacted | **PASS** |
+| `UT-13` | Wi-Fi encryption & channel analysis | Demo Ch 6 -> `crowded` recommending Ch `11`; Android 10–11 capability fallback detects `WPA3` (`strong`) | Exact grade, channel mapping (`1/6/11/36/149`), congestion, and recommendation passed | **PASS** |
+| `UT-14` | Guest QR & Ping statistics | Escaped ZXing string matches RFC/ZXing syntax; 12-char password generated; jitter `8.0 ms`, `0%` loss | Exact escaped payload, `nopass` fallback, password length, and jitter verified | **PASS** |
 
 ## 6.2 Integration Testing
 
-Integration testing verified that the UI presentation layer, state management (`AppSettingsService`, `HistoryService`), scoring services, on-device AI engine, and reporting modals interact seamlessly end-to-end. Automated Flutter widget integration tests (`testWidgets` in `test/smoke_test.dart`) simulated full user journeys on a `1080 × 2400` mobile viewport.
+Integration testing verifies end-to-end state propagation across multiple coupled modules (settings, navigation, scanning, scoring, AI inference, persistence, and modals) inside Flutter's widget test harness (`test/smoke_test.dart`, lines 1165–1351, `540 × 1200 dp` viewport). Table 6.4 presents the eight verified integration test cases (`IT-01` to `IT-08`).
 
-**Table 6.4: Integration Testing Results**
+*Table 6.4: Integration Testing Results (`IT-01` to `IT-08`)*
 
-| # | Test Case | Modules Integrated | Test Procedure | Expected Result | Actual Result | Status |
-| :---: | :--- | :--- | :--- | :--- | :--- | :---: |
-| 1 | Demo Checkup -> Dashboard Inventory | `DashboardScreen` + `ScannerService` + `SecurityScoringService` + `HistoryService` | Enable Demo Mode, tap *Run Demo Home Checkup* | 8 devices rendered, priority fix card shown, score gauge updated | All 8 devices and *Top Priority Fix* card rendered cleanly | Pass |
-| 2 | Live Bilingual Toggle | `DashboardScreen` + `AppSettingsService` | Tap `中文` toggle, verify labels, tap `EN` | App bar and section headers switch immediately to Chinese and back | Switched instantly between `家庭 Wi-Fi 安全卫士` and `Wi-Fi Guardian` | Pass |
-| 3 | Remediation Checklist -> Live Re-Check | `DashboardScreen` + `DeviceDetailScreen` + `SecurityScoringService` | Open risky IP camera, tick 3 Telnet fix steps, tap *Re-Check Device Security Now* | Recommended actions drop from 3 to 2 and overall score increases | Action count dropped to `Recommended Actions (2)` and score updated | Pass |
-| 4 | Gateway Self-Check & Watchdog Toggle | `DashboardScreen` + `GatewaySecurityService` + `AppSettingsService` + `AndroidLanBridge` | Tap *Gateway & DNS*, inspect modal, close; tap *Watchdog: OFF* | Bottom sheet displays HTTPS/DNS status; button switches to *Watchdog: ON* | Modal rendered cleanly; watchdog toggled to `Watchdog: ON` | Pass |
-| 5 | Visual Checkup Summary Page | `DashboardScreen` + `ScanSummaryScreen` + `HistoryService` | Tap *View Visual Checkup Summary →* | Summary screen displays score gauge, category breakdown (8), and diff card | `Home Wi-Fi Checkup Summary` and `Household Device Breakdown (8)` displayed | Pass |
-| 6 | Multi-Format Report Export Modal | `DashboardScreen` + `ReportModal` + `ReportExportService` | Tap Report icon, switch to *JSON (Technical)*, close modal | Report preview renders formatted JSON without overflow | Modal opened, switched format, and closed cleanly | Pass |
-| 7 | Expert Mode HUD & 4 Diagnostic Sub-Tools | `DashboardScreen` + `ExpertDashboardView` + `HiddenCameraScreen` + `CustomPortScanScreen` + `PingDiagnosticScreen` + `AnomalyDetectionScreen` | Switch *Family* -> *Expert*, open Camera Sniffer, Port & Banner, Ping & Jitter, and AI Anomalies | All 4 expert screens load; AI Anomalies renders `Key AI Risk Drivers:` | Every expert screen and XAI driver pill rendered with zero layout overflow | Pass |
-
----
+| # | Test Case | Units Integrated | Test Procedure | Expected Results | Actual Results |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| `IT-01` | Demo Mode & 8-Device Home Checkup | `DashboardScreen`, `ModesSheet`, `ScannerService`, `SecurityScoringService` | Open `Modes & Settings` -> enable Demo Mode -> tap `Run Demo Home Checkup` | 8 devices scanned; `Top Priority Fix for Your Home` rendered on Home tab | **PASS** — Score gauge and Top Priority Fix card rendered accurately |
+| `IT-02` | Devices Tab & Live Bilingual Switch | `DashboardScreen`, `AppSettingsService`, `NavigationBar` | Switch to `Devices` tab -> scroll to camera -> toggle `中文` -> toggle `EN` | Header updates `Home Devices (8)` -> `家里的设备清单 (8)` -> `Wi-Fi Guardian` cleanly | **PASS** — Live bilingual rebuild worked with zero state loss |
+| `IT-03` | Guided Fix Checklist & Live Re-Check | `DashboardScreen`, `DeviceDetailScreen`, `VulnerabilityCard`, `HistoryService` (Demo) | Open Top Priority Camera -> check 3 fix steps -> tap `Re-Check Device Security Now` | Active vulnerabilities drop from `Recommended Actions (3)` to `(2)` without writing disk | **PASS** — Verified live remediation drop `3 -> 2` and Demo isolation |
+| `IT-04` | Gateway/DNS, Wi-Fi Health & Guest QR | `Protect Tab`, `GatewaySecurityService`, `WifiHealthScreen`, `GuestWifiQrScreen` | Open Gateway sheet; open Wi-Fi Health; open Guest QR & tap `New Strong Password` | Displays `Modern Encryption (WPA2)`, `Cleanest (Ch 11)`, `Demo-SmartHome-WiFi-Guest` QR | **PASS** — All 3 screens loaded and updated interactively |
+| `IT-05` | Watchdog Toggle & Checkup Summary | `Protect Tab`, `AppSettingsService`, `ScanSummaryScreen` | Tap `Watchdog: OFF` -> verify `Watchdog: ON` -> open `Visual Checkup Summary` | Watchdog toggles cleanly; Summary shows `Household Device Breakdown (8)` | **PASS** — State persisted and summary metrics aligned |
+| `IT-06` | Privacy Report Export & Share UI | `ReportModal`, `ReportExportService`, `AndroidLanBridge` | Open Report Modal -> verify `Copy` & `Share` -> toggle `Privacy Mode` -> switch `JSON` & `CSV` | Both action buttons visible; all formats regenerate redacted output cleanly | **PASS** — All 4 tabs and redaction toggle worked without error |
+| `IT-07` | Expert HUD & Subnet Data Grid | `ModesSheet`, `ExpertDashboardView`, `AppSettingsService` | Enable `Expert Technical Mode` -> inspect HUD and scroll to `Subnet Data Grid (8)` | Switches from 3-Tab Family UI to espresso HUD displaying all 8 devices | **PASS** — Expert HUD and grid rendered cleanly |
+| `IT-08` | All 4 Expert Diagnostic Sub-Tools | `HiddenCameraScreen`, `CustomPortScanScreen`, `PingDiagnosticScreen`, `AnomalyDetectionScreen`, `LocalAiForest` | Navigate sequentially into all 4 Expert shortcut tools and back | Each screen loads; AI screen renders `Key AI Risk Drivers:` XAI badges | **PASS** — All 4 routes verified with live XAI drivers |
 
 ## 6.3 System Testing
 
-System testing evaluated the complete standalone Android APK (`Wi-Fi-Security-Guardian-v1.0.0.apk`) against the original project requirements on a live residential Wi-Fi network (`192.168.0.0/24`) containing mixed-vendor devices (gateway router, Android smartphones, Windows laptops, smart TV, and Xiaomi/TP-Link IoT devices).
+Following the FCI Chapter 6 system-testing convention, Table 6.5 evaluates the completed *Wi-Fi Security Guardian* system side-by-side against all functional and non-functional requirements defined in Chapter 3, noting any operating-system boundary conditions transparently.
 
-**Table 6.5: System Requirements Verification**
+*Table 6.5: System Testing — Requirements vs. Actual Developed Functions*
 
-| # | System Requirement | Actual Developed Function & Live Observation | Status |
-| :---: | :--- | :--- | :---: |
-| 1 | Non-intrusive local device discovery on residential Wi-Fi without root (FR-01, NFR-03) | Native Kotlin `ConnectivityManager` + ICMP/UDP + 2-wave IoT broadcast + Kernel L2 ARP Oracle discovered router, phones, Windows laptop, Smart TV (`unifi-TV`), Xiaomi miIO device, and stealth TP-Link device in under 15 seconds on a `/24` home Wi-Fi | Met |
-| 2 | Manufacturer & friendly device identification (FR-02) | Combined IEEE MAC OUI lookup, UPnP `<friendlyName>`, mDNS/NSD, NetBIOS, Xiaomi miIO, and TTL OS fingerprinting (`TTL=128` -> Windows PC), filtering out noisy Spotify hex IDs | Met |
-| 3 | Curated IoT port probing & deterministic 0–100 scoring (FR-03, FR-04, FR-05) | Probed curated high-risk ports with `320 ms` timeout and max 20 parallel sockets; generated transparent 0–100 scores and 5-tier qualitative ratings without crashing any consumer device | Met |
-| 4 | Actionable remediation guidance & multi-format reports (FR-06, FR-10, FR-11) | Provided bilingual step-by-step fix checklists with interactive re-checking, plus self-contained HTML, Markdown, CSV, and JSON exports | Met |
-| 5 | Offline behavioural anomaly detection (FYP 1 Section 5.2.2) | 32-tree Random Forest v2.0 (`25.2 KB` pure JSON) runs 100% offline in `0.0081 ms/device` with Tree-Path XAI risk drivers | Met |
-| 6 | Continuous home protection & usability for non-technical users (NFR-01, NFR-02) | Family Mode hides raw ports behind plain-language cards, Visual Checkup Summary highlights `NEW` devices, and native `JobScheduler` alerts homeowners if strangers join | Met |
+| # | System Requirement (Chapter 3) | Actual Developed Function & Verification Status |
+| :-: | :--- | :--- |
+| 1 | `FR-01`, `FR-12` & `NFR-03/04`: Non-root `/24` & `/22` discovery under 30 s, live 5-stage ETA, safe cancel & DTIM pacing | **Fully Met:** 5-stage pipeline (`MainActivity.kt` + `ScannerService`) discovers live residential `/24` devices in `< 15 s`, supports `/22` mesh (`1,022` hosts) with 4 ms ICMP / 13 ms ARP pacing, streams calibrated ETA progress (`ScannerProgress`), and preserves discovered hosts upon mid-scan cancellation. *(Boundary: deep-sleeping or AP-isolated nodes cannot answer until active.)* |
+| 2 | `FR-02`: 6-protocol naming, OUI lookup & Private MAC detection | **Fully Met:** DNS-PTR, 2-wave mDNS/NSD, SSDP/UPnP, NetBIOS, Chromecast Eureka, HTTP/TLS, 274 universal OUIs, and `Private MAC` educational badge in `DeviceDetailScreen`. |
+| 3 | `FR-03`, `FR-04`, `FR-05`: Port audit, 0–100 score & 5-tier classification | **Fully Met:** 30 TCP + 3 Phase-0 UDP ports audited against 29 bilingual rules with anti-dilution caps (`<= 69` Critical, `<= 84` High) and 5 colour-coded tiers. |
+| 4 | `FR-06`, `FR-07`, `FR-08`, `NFR-01`: Dual-mode bilingual UX & checklists | **Fully Met:** 3-Tab Family Mode + Expert HUD, 100% EN/中文 toggle, interactive checklists, live Re-Check, offline per-device Q&A, custom naming, and Trusted whitelisting. |
+| 5 | `FR-09`, `NFR-09`: Lightweight explainable on-device AI (`< 30 KB`) | **Fully Met:** Pure-JSON 32-tree Random Forest v2.1 (`20.8 KB`, 99.29% accuracy, 99.20% Macro-F1, 11/11 stress tests) blended with seven rule baselines and Leaf-Risk-Weighted Tree-Path XAI. |
+| 6 | `FR-10`, `NFR-05`: 4-format privacy-redacted reports & native Share | **Fully Met:** Bilingual MD/HTML/JSON/CSV with Privacy Redaction Mode and zero-plugin Android `Intent.ACTION_SEND` Share Sheet; 0 cloud calls. |
+| 7 | `FR-11`, `FR-13`, `FR-14`: Camera sniffer, Gateway/DNS & Watchdog | **Fully Met:** Deduplicated 6-port camera sniffer, same-host HTTPS & RFC 2606 DNS check, Scan 3 stranger persistence, MAC spoof alert, and `WifiWatchdogJobService` (`JobScheduler`). |
+| 8 | `FR-15`, `FR-16`: Wi-Fi encryption/channels & offline Guest QR | **Fully Met:** WPA3/WPA2/WEP/OPEN grading (API 31+ & Android 10–11 fallback), 2.4/5/6 GHz congestion chart, and offline `qr_flutter` ZXing Guest QR + 12-char CSPRNG password. |
+| 9 | `NFR-02`, `NFR-06`, `NFR-07`, `NFR-08`, `NFR-10`: Accessibility, security, reliability & CI | **Fully Met:** Automated `360 × 640 dp @ 1.5×` zero-overflow test, RFC 1918 post-DNS guard, atomic `.tmp -> rename` per-network v2 storage, R8/ProGuard, and green GitHub Actions APK/AAB CI. |
 
----
+## 6.4 Security and Policy Compliance Testing
 
-## 6.4 Security Testing
+### 6.4.1 Application Security Risk Assessment
 
-### 6.4.1 Vulnerability Assessment Validation
-To verify vulnerability detection accuracy, the application was evaluated against both the controlled 8-device smart-home testbed (containing deliberate exposures: Telnet `:23`, HTTP `:80`, RTSP `:554`, UPnP `:1900`, unencrypted MQTT `:1883`, and raw printing `:9100`) and a live home router (`192.168.0.1`). The scanner accurately flagged exposed plaintext HTTP management and open administrative ports, matched them to their corresponding CVSS severity scores, and sorted the highest-risk devices to the top of the dashboard and Visual Checkup Summary.
+Because a network security tool itself could be abused or leak sensitive household metadata if poorly engineered, adversarial self-assessment was conducted across six application-level threat vectors. Table 6.6 records each threat, severity rating, implemented countermeasure, and verification proof.
 
-### 6.4.2 Defensive Boundary & Anti-Misuse Testing
-Because *Wi-Fi Security Guardian* is strictly a defensive home self-check tool rather than an offensive penetration testing suite, security testing focused on verifying that the application cannot be abused as an external attack scanner or leak private user data:
-1. **External Target Rejection:** Attempting to enter public IP addresses (`8.8.8.8`, `1.1.1.1`) or external domains (`google.com`) into `CustomPortScanScreen` or `PingDiagnosticScreen` is immediately blocked by `NetworkInfoService.isAllowedLocalTarget()`.
-2. **Non-Intrusive Scan Cap:** Active subnet enumeration is capped at `/22` (1,022 hosts), socket concurrency is capped at 20 parallel connections, and ICMP probes are paced at 4 ms intervals to prevent accidental denial-of-service on fragile IoT microcontrollers.
-3. **Zero Cloud Exfiltration:** Code inspection and offline airplane-mode Wi-Fi testing confirmed that no scan result, IP list, SSID, or device inventory is transmitted to any external server.
+*Table 6.6: Application Security Risk Assessment and Implemented Mitigations*
 
-### 6.4.3 Risk Assessment of the Application Itself
-Table 6.6 summarises the residual security risks identified for the mobile application and the countermeasures implemented.
-
-**Table 6.6: Application Risk Assessment and Mitigation**
-
-| Risk Area | Risk Level | Description | Mitigation Implemented |
+| Threat Vector | Risk Rating | Implemented Mitigation | Verification Proof |
 | :--- | :---: | :--- | :--- |
-| Unauthorised scanning of third-party networks | Medium | A user or guest could scan a network they do not own | Mandatory first-launch *Authorised Home Network Notice* + RFC 1918 private-LAN-only target guard |
-| Privacy leakage of home topology | High | Uploading LAN device lists or SSIDs to cloud AI APIs would expose household habits | 100% offline on-device Random Forest inference; zero telemetry; bilingual `PRIVACY_POLICY.md` |
-| Report injection via untrusted device names | Low | Malicious device hostnames containing formulas (`=`, `+`, `-`, `@`), quotes, HTML tags, or pipes could exploit CSV/Markdown/HTML exports | CSV formula/DDE neutralisation, strict RFC 4180 quoting, and HTML/Markdown sanitisation in `ReportExportService` |
-| False sense of security from ML score dilution | Medium | A probabilistic ML model might assign a low score to a device with an active Telnet backdoor | Rule-floor + high-confidence ML elevation safeguard guarantees deterministic critical alerts are never lowered |
+| External scanning / SSRF misuse via Expert tools | **High** | `normalizeTargetHost()` + post-DNS `resolveAllowedLocalTarget()` block public IPs, decimal/hex/octal IPs, public IPv6, and `@` userinfo spoofs | `UT-04` (`test/smoke_test.dart`) — 7/7 bypass payloads rejected |
+| Report CSV formula injection & HTML/MD XSS | **High** | `escapeCsvField()` prefixes `= + - @ \|` payloads with `'`; `escapeMdCell()` & HTML escaper neutralise `<script>`, backticks, and pipes | `UT-12` (`test/smoke_test.dart`) — all injection strings neutralised |
+| Rogue LAN gateway HTTPS redirect spoofing | **Medium** | `isValidGatewayHttpsRedirect()` enforces strict same-host gateway IP match plus live TCP check on target HTTPS port | `UT-08` (`test/smoke_test.dart`) — `.99` redirect blocked |
+| Background Watchdog scanning hotel/public Wi-Fi | **High** | `WifiWatchdogJobService.kt` requires direct non-VPN Wi-Fi, RFC 1918 IP, and exact match to saved `home_subnet` CIDR before probing | Static Kotlin audit & per-network `homeSubnet` sync |
+| Extraction of local home history via Android Backup | **Medium** | `android:allowBackup="false"` in `AndroidManifest.xml`; private `Context.getFilesDir()` via `AppStoragePaths` | Manifest inspection & `UT-10` atomic storage test |
+| Unapproved stranger silently promoted to trusted | **High** | `HistoryService` preserves `NEW` flags across Scan 2 and Scan 3 until explicit user trust; `syncWatchdogBaseline` sends strictly `knownSafeIps` | `UT-10` (`test/smoke_test.dart`) — Scan 3 & MAC spoof verified |
 
----
+### 6.4.2 OWASP IoT Top 10 and Google Play Policy Compliance
 
-## 6.5 Compliance and Policy Testing
+Table 6.7 verifies coverage against relevant OWASP IoT Top 10 categories (OWASP, 2018) and Google Play release requirements.
 
-The system was verified against both IoT security standards and mobile application store privacy guidelines:
-- **OWASP IoT Top 10 Alignment (OWASP, 2018):** Directly addresses **I2 (Insecure Network Services)** via curated port scanning and gateway HTTPS checks, **I7 (Insecure Data Transfer and Storage)** via cleartext protocol detection (Telnet, FTP, HTTP, MQTT, CoAP) and local sandbox storage, **I8 (Lack of Device Management)** via persistent device inventory, custom aliases, and anti-piggybacking baseline diffs, and **I9 (Insecure Default Settings)** via router UPnP and default-password remediation checklists.
-- **Android 13–15 & Store Privacy Compliance:** Declares `NEARBY_WIFI_DEVICES` with `android:usesPermissionFlags="neverForLocation"` so core LAN discovery works without GPS location tracking, requests `POST_NOTIFICATIONS` only when the user enables the background watchdog, and publishes a clear `PRIVACY_POLICY.md` confirming zero data collection.
-- **CI Quality & Supply-Chain Integrity:** Every commit to `main` passes `flutter analyze --no-pub --no-fatal-infos`, passes all automated tests, and publishes a verifiable `SHA-256` checksum alongside the release APK.
+*Table 6.7: OWASP IoT Top 10 and Google Play Policy Compliance Verification*
 
----
+| Standard / Policy Item | Compliance Implementation in `com.ivan.wifi_guardian_app` | Status |
+| :--- | :--- | :---: |
+| OWASP I1 (Weak/Default Passwords) | Flags Telnet (`23/2323`), Dahua (`37777`), Hikvision (`8000`), and router HTTP with brand-specific password reset steps | **Verified** |
+| OWASP I2 (Insecure Network Services) | Audits 33 TCP/UDP services (FTP, TFTP, SNMP, UPnP, SMB, VNC, RDP, Redis, MongoDB, MySQL, PostgreSQL, RTSP) | **Verified** |
+| OWASP I3 & I7 (Insecure Interfaces / Data Transfer) | Detects cleartext HTTP admin panels, MQTT (`1883`), CoAP (`5683`), WEP/OPEN Wi-Fi, and gateway HTTP-only portals | **Verified** |
+| OWASP I9 (Insecure Default Settings) | Flags exposed UPnP, RAW printer (`9100`), unisolated cameras, and guides Guest Wi-Fi isolation with offline QR | **Verified** |
+| Google Play Location & Data Safety Policy | Minimal 8 manifest permissions (no unused `NEARBY_WIFI_DEVICES`), pre-prompt Location rationale (100% optional, zero GPS), bilingual `PRIVACY_POLICY.md`, zero third-party trackers | **Verified** |
+| Google Play Binary & Signing Standards | Production `applicationId` `com.ivan.wifi_guardian_app`, `.aab` App Bundle output, R8/ProGuard rules (`proguard-rules.pro`), icon tree-shaking, transparent adaptive launcher icon | **Verified** |
 
-## 6.6 On-Device Machine Learning Model Evaluation
+## 6.5 On-Device Machine Learning Model Evaluation
 
-To validate the offline behavioural anomaly detector trained in Google Colab (`ml/train_local_ai_colab.ipynb`), an expanded 12,000-sample residential, campus/office, and IoT behavioural dataset across 18 features and 4 risk classes (`normal`, `low`, `suspicious`, `critical`)—including single-port critical IoT threats, zero-CVSS behavioural anomalies, and benign multi-port Smart TV/printer hard negatives—was split 80/20 (`N_train = 9,600`, `N_test = 2,400`).
+### 6.5.1 Model Architecture Selection and Debiased v2.1 Performance
 
-### 6.6.1 Classification Performance (32-Tree Random Forest v2.0)
-On the held-out test set (`N = 2,400`), the exported 32-tree Random Forest (`max_depth = 8`, `min_samples_leaf = 3`, `max_features = 'sqrt'`, `class_weight = 'balanced'`) achieved **99.08% Test Accuracy** and **98.97% Macro F1-Score** (with **99.00% 5-Fold Cross-Validation Macro-F1**). Table 6.7 shows the per-class precision, recall, and F1-score.
+Training and model selection were executed reproducibly in Google Colab (`ml/train_local_ai_colab.ipynb`). During the initial v2.0 architectural benchmark (`N = 12,000`, 5-fold stratified CV Macro-F1 and held-out 20% test evaluation), four candidate scikit-learn classifiers were evaluated to balance accuracy, inference latency, explainability, and pure-Dart deployment size. While HistGradientBoosting achieved the highest raw v2.0 test accuracy (`99.75%`), its serialised footprint (`1,246.4 KB`) was 50–60× larger and poorly suited to lightweight tree-path explanations. Logistic Regression was compact (`2.1 KB`) but relied on linear additive weights that cannot naturally capture non-linear multi-port interactions or produce decision-path explanations. Random Forest (`32` trees, `max_depth = 8`) therefore offered the strongest engineering trade-off.
 
-**Table 6.7: Per-Class Classification Report of the On-Device 32-Tree Random Forest v2.0 (`N_test = 2,400`)**
+Subsequent adversarial review of v2.0 uncovered two shortcut-learning edge cases (a benign media port masking a critical database port, and low `insecure_ratio <= 0.167` masking a Telnet backdoor on a multi-service NAS). Accordingly, the training pipeline was upgraded to **v2.1 (`N = 14,000`; `4,200` normal, `2,800` low, `3,500` suspicious, `3,500` critical; 80/20 stratified split = `11,200` train / `2,800` test)**, injecting mixed-benign + critical corner cases, equalising `rtt_ms_capped` (`lognormal(2.4, 0.7)`) across all four classes to eliminate latency shortcuts, and aligning `low` CVSS boundaries (`2.5–6.6`). Table 6.8 reports the recorded v2.0 architectural selection benchmark alongside the final deployed debiased Random Forest v2.1 performance (59.9× smaller than HistGradientBoosting at `20.8 KB`). The resulting v2.1 confusion matrix and feature importance plots are presented in Figure 6.1, and the four-model comparative visual benchmark is shown in Figure 6.2.
 
-| Risk Class | Precision | Recall | F1-Score | Support |
-| :--- | :---: | :---: | :---: | :---: |
-| `normal` | 1.00 | 1.00 | 1.00 | 780 |
-| `low` | 0.99 | 0.96 | 0.98 | 480 |
-| `suspicious` | 0.97 | 0.99 | 0.98 | 600 |
-| `critical` | 1.00 | 1.00 | 1.00 | 540 |
-| **Overall Accuracy / Macro Avg** | **0.99** | **0.99** | **0.99** | **2,400** |
+*Table 6.8: Architectural Model Selection Benchmark (v2.0) and Final Debiased Random Forest v2.1 Performance*
 
-*(Insert Figure 6.1: `fyp_ai_evaluation_charts_v2.png` — On-Device Random Forest v2.0 Confusion Matrix and Top 12 Behavioral Feature Importances.)*
+| Evaluation Stage & Model | Corpus (`N`) | 5-Fold CV F1 | Test Accuracy | Test Macro-F1 | Footprint & Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| v2.0 Baseline — Logistic Regression | 12,000 | 99.10% | 99.29% | 99.20% | `2.1 KB` (`0.0024 ms`); linear boundary, no tree-path XAI |
+| v2.0 Baseline — Decision Tree (`depth=8`) | 12,000 | 97.78% | 97.79% | 97.54% | `3.7 KB` (`0.0004 ms`); higher single-tree variance |
+| v2.0 Baseline — HistGradientBoosting | 12,000 | 99.64% | 99.75% | 99.72% | `1,246.4 KB` (`0.0444 ms`); ~60× heavier than deployed RF |
+| v2.0 Candidate — Random Forest (`32t, d=8`) | 12,000 | 99.00% | 99.08% | 98.97% | `25.2 KB` (`0.0081 ms`); 7/7 basic checks, 2 shortcut gaps |
+| **Final Deployed — Random Forest v2.1 (`32t, d=8`)** | **14,000** | — | **99.29%** | **99.20%** | **`20.8 KB` pure JSON (`iot_ai_forest.json`); 11/11 anti-shortcut PASS** |
 
-As shown in Figure 6.1, both `normal` (`n = 780`) and `critical` (`n = 540`) classes achieved 1.00 precision and 1.00 recall, meaning zero compromised high-risk devices (including single-port Mirai `:2323` and exposed LAN Redis `:6379` hosts even at `CVSS = 0`) were missed and zero benign multi-port Smart TVs or mobile phones produced critical false alarms (verified across a 7-scenario edge-case stress test with 7/7 passes).
+*(Insert 300 DPI Colab v2.1 Confusion Matrix and Feature Importance chart exported from Code Cell 4 of `ml/train_local_ai_colab.ipynb` here.)*  
+*Figure 6.1: On-Device Random Forest v2.1 Evaluation Charts (Confusion Matrix and Feature Importance)*
 
-### 6.6.2 Four-Model Ablation Benchmark
-To justify selecting a compact pure-JSON Random Forest over simpler linear models or heavier boosting models, four candidate classifiers were evaluated under identical 5-Fold Stratified Cross-Validation, holdout testing, serialised footprint measurement, and per-device inference latency measurement.
+*(Insert 300 DPI Colab 4-Model Benchmark chart exported from Code Cell 6 of `ml/train_local_ai_colab.ipynb` here — note: if re-running Code Cell 6 on v2.1, update Table 6.8 baseline rows with the matching v2.1 printouts.)*  
+*Figure 6.2: Four-Model Machine Learning Architecture Comparison (Accuracy, Macro-F1, and Footprint)*
 
-**Table 6.8: Four-Model Ablation Benchmark Comparison (`N = 12,000`)**
+### 6.5.2 Eleven-Scenario Anti-Shortcut Stress Testing and XAI Verification
 
-| Model | 5-Fold CV F1 | Test Accuracy | Test Macro-F1 | Footprint (KB) | Latency (ms/device) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression | 0.9910 | 0.9929 | 0.9920 | 2.1 | 0.0024 |
-| Decision Tree (`max_depth=8`) | 0.9778 | 0.9779 | 0.9754 | 3.7 | 0.0004 |
-| **Random Forest v2.0 (32 trees, Proposed)** | **0.9900** | **0.9908** | **0.9897** | **25.2** | **0.0081** |
-| HistGradientBoosting | 0.9964 | 0.9975 | 0.9972 | 1246.4 | 0.0444 |
+To verify real-world generalisation beyond aggregate accuracy, the exported `assets/models/iot_ai_forest.json` artefact is validated both inside Google Colab (`assert all_ok`) and natively in Dart (`test/smoke_test.dart`) across 11 domain and adversarial scenarios. Table 6.9 lists all 11 scenarios and outcomes.
 
-*(Insert Figure 6.2: `fyp_model_benchmark_v2.png` — 4-Model Classification Quality and On-Device Storage Footprint Comparison.)*
+*Table 6.9: Eleven-Scenario Real-World and Anti-Shortcut ML Stress-Test Results*
 
-Table 6.8 and Figure 6.2 demonstrate a clear engineering trade-off:
-- Compared with `HistGradientBoosting` (`1,246.4 KB`), our proposed 32-tree pure-JSON Random Forest v2.0 stays within `0.75%` Macro-F1 (`98.97%` vs `99.72%`) while being **49.5× smaller (`25.2 KB`)** and **5.5× faster (`0.0081 ms/device`)**, requiring zero native C++/TFLite libraries.
-- Compared with a single Decision Tree (`97.54%` Macro-F1) or linear Logistic Regression (which cannot capture non-linear port-by-category interactions without manual interaction terms), the 32-tree ensemble delivers higher non-linear robustness and directly powers our zero-overhead **Tree-Path Feature Attribution** so homeowners see plain-language explanations for every flagged device.
+| # | Device Profile Scenario | Open Ports / Key Context | Expected Class | Actual Outcome |
+| :-: | :--- | :--- | :---: | :---: |
+| 1 | Clean iPhone / Smartphone | 0 open ports, trusted | `normal` | **PASS** (`score < 0.15`, 0 XAI risk drivers) |
+| 2 | Benign Smart TV | Cast (`8008`) + AirPlay (`7000`), trusted | `normal` | **PASS** (`score < 0.15`, zero false alarm) |
+| 3 | Secured Cloud Camera | Camera role, 0 open LAN ports, trusted | `normal` | **PASS** (`score < 0.15`, no role bias) |
+| 4 | Home Router (Standard) | HTTP (`80`) + HTTPS (`443`) | `low` | **PASS** |
+| 5 | Office Network Printer | AirPrint (`631`) + RAW (`9100`) | `low` | **PASS** |
+| 6 | Exposed Smart Camera | RTSP (`554`) + HTTP (`80`), untrusted | `suspicious` | **PASS** |
+| 7 | Single-Port Mirai IoT Bulb | IoT Telnet (`2323`), `CVSS = 0` test | `critical` | **PASS** (`score >= 0.70`, no CVSS shortcut) |
+| 8 | Office PC Exposing Redis | Redis (`6379`), `CVSS = 0` test | `critical` | **PASS** (`score >= 0.65`) |
+| 9 | **Anti-Shortcut 1: MacBook AirPlay + Redis** | AirPlay (`7000`) + Redis (`6379`) | `critical` | **PASS** (`score >= 0.70`; media shortcut defeated) |
+| 10 | **Anti-Shortcut 2: NAS 5 Safe Ports + Telnet** | `22, 443, 8443, 631, 7000` + Telnet (`23`) | `critical` | **PASS** (`score >= 0.75`; ratio shortcut defeated) |
+| 11 | Demo TP-Link Tapo Camera | Telnet (`23`) + RTSP (`554`) + HTTP (`80`) | `critical` | **PASS** (`conf >= 0.85`, Top-3 XAI sum `= 1.00`) |
 
----
+## 6.6 Usability and Small-Screen Accessibility Testing
 
-## 6.7 Usability and Acceptance Testing
+In alignment with Chapter 3 non-functional requirements `NFR-01` (one-tap plain-language usability), `NFR-02` (360 × 640 dp at 1.5× font scale zero overflow), and `NFR-03` (`< 30 s` residential scan latency), usability and field performance were evaluated at two levels: (1) automated accessibility stress testing and live residential LAN trials (Table 6.10), and (2) a structured end-user usability protocol linked to `NFR-01` and `FR-06`–`FR-16` (Table 6.11).
 
-To verify that the application meets its core usability goal for non-technical home users (NFR-01 and NFR-02), structured usability and user acceptance testing should be conducted with 3–5 representative participants (e.g., family members and classmates without cybersecurity training). Table 6.9 and Table 6.10 provide the evaluation protocol and recorded observations template ready for your final participant sign-off.
+*Table 6.10: Automated Small-Screen Accessibility (360 × 640 dp at 1.5× Scale) and Residential LAN Performance Verification*
 
-**Table 6.9: Usability Testing Observations**
+| Verification Dimension | Environment / Configuration | Observed Quantitative Result | Compliance |
+| :--- | :--- | :--- | :---: |
+| **Small-Screen Accessibility (`testWidgets`)** | `360 × 640` logical dp (`720 × 1280` px @ `2.0` DPR), `TextScaler.linear(1.5)` | `0` exceptions (`tester.takeException() == null`) across Home, Demo scan, Devices (8), Protect, `WifiHealthScreen`, `GuestWifiQrScreen`, and EN -> 中文 live switch | **PASS (`NFR-02`)** |
+| **Live Residential LAN Trial (`192.168.0.0/24`)** | Physical Android smartphone on residential TM Unifi Wi-Fi (no root) | Complete 5-stage sweep in `< 15 s`; uncovered Unifi router (`.1`, JS redirect `/cgi-bin/index2.asp`), Skyworth `unifi-TV` (filtered noisy hex `f896da3be1b2525b`), Xiaomi miIO (`.98`), firewalled Windows laptop (`TTL=128`), stealth TP-Link (`.208`, `40:3F:8C`), and Android phones with zero device crashes | **PASS (`NFR-03/04`)** |
+| **CI Static Analysis & Packaging** | GitHub Actions (`ubuntu-latest`, Flutter `3.22.x`, Java 17) | `flutter analyze --no-pub --no-fatal-infos`: 0 errors/warnings; `flutter test --no-pub`: 7/7 test suites PASS; signed/tree-shaken APK & AAB + SHA-256 built cleanly | **PASS (`NFR-10`)** |
 
-| Task | Description | Target Time | Observation & Evaluation |
-| :--- | :--- | :---: | :--- |
-| T1 | Launch app, accept home network notice, and start Wi-Fi checkup | < 10 s | Single prominent scan button on Family Dashboard allows immediate initiation without technical setup |
-| T2 | Understand overall home security score and identify riskiest device | < 15 s | Visual Checkup Summary gauge and *Top Priority Fix* card make the riskiest device immediately visible |
-| T3 | Follow remediation checklist on a flagged device and re-check score | < 30 s | Bilingual plain-language steps and interactive checkboxes clearly confirm score improvement |
-| T4 | Check for newly joined stranger devices and run Gateway & DNS check | < 20 s | Red `NEW` badge and one-tap *Gateway & DNS* modal clearly show router HTTPS and DNS status |
-| T5 | Switch to Expert Mode and export an HTML/JSON audit report | < 15 s | Top-left *Family/Expert* pill and report icon provide rapid access for technical reviewers |
+Figure 6.3 documents the automated GitHub Actions verification run confirming clean static analysis, test execution, and release packaging.
 
-**Table 6.10: User Acceptance Testing Summary**
+*(Insert screenshot of the green GitHub Actions CI run showing Analyze, Test, Build APK/AAB, and Release artefacts here.)*  
+*Figure 6.3: GitHub Actions Continuous Integration Pipeline Passing Analysis, Tests, and Release APK/AAB Packaging*
 
-| Field | Details |
+Table 6.11 defines the structured five-task human usability protocol (`T1`–`T5`) aligned directly with Chapter 3 usability requirements (`NFR-01`) and FCI Chapter 6 reporting format. Complete the participant timings during live evaluation before final binding.
+
+*Table 6.11: Usability Testing Protocol Linked to Chapter 3 User Requirements*
+
+| Date / Time | Task (Linked Requirement) | Subject | Target Time | Observed Time (s) | Observation | Status | Conclusion |
+| :--- | :--- | :---: | :---: | :---: | :--- | :---: | :--- |
+| *(DD/MM/YYYY)* | **T1:** Launch app and run 1-tap home Wi-Fi checkup (`FR-01`, `NFR-01`) | Subject 1 *(Non-Technical)* | `< 20 s` | *(Record)* | *(Record user navigation and clarity of ETA progress)* | *(Pass/Mod.)* | *(Assess 1-tap clarity)* |
+| *(DD/MM/YYYY)* | **T2:** Identify #1 risky device, tick fix steps & tap Re-Check (`FR-06`) | Subject 1 | `< 30 s` | *(Record)* | *(Record comprehension of plain-language analogy)* | *(Pass/Mod.)* | *(Assess remediation UX)* |
+| *(DD/MM/YYYY)* | **T3:** Label an unnamed Private-MAC phone & mark Trusted (`FR-02`, `FR-08`) | Subject 2 *(Homeowner)* | `< 20 s` | *(Record)* | *(Record reaction to Private MAC educational badge)* | *(Pass/Mod.)* | *(Assess anxiety reduction)* |
+| *(DD/MM/YYYY)* | **T4:** Check Wi-Fi encryption/channel & generate Guest QR (`FR-15`, `FR-16`) | Subject 2 | `< 25 s` | *(Record)* | *(Record ease of reading recommended channel & QR)* | *(Pass/Mod.)* | *(Assess Protect tab flow)* |
+| *(DD/MM/YYYY)* | **T5:** Switch to Expert Mode, inspect AI drivers & export redacted report (`FR-07`, `FR-09`, `FR-10`) | Subject 3 *(IT/CS Student)* | `< 30 s` | *(Record)* | *(Record feedback on Expert HUD & Privacy Mode)* | *(Pass/Mod.)* | *(Assess technical depth)* |
+
+## 6.7 User Acceptance Testing (UAT)
+
+Table 6.12 follows the official FCI Chapter 6 acceptance-testing template to confirm final deployment readiness with the project supervisor / end-user evaluator.
+
+*Table 6.12: User Acceptance Testing (UAT) Evaluation Form*
+
+| Field | Acceptance Test Specification & Evaluation Record |
 | :--- | :--- |
-| **Tester(s)** | *(Fill in: e.g., Home User / Classmate / Supervisor Mr. Khairil Bin Anuar)* |
-| **Test Date** | *(Fill in: DD/MM/YYYY)* |
-| **Developer** | Ivan Liew Xin Yu (`251UC250J1`) |
-| **Test Objective** | Verify that a non-technical homeowner can scan a home Wi-Fi network, interpret device risks, review AI explanations, and export an audit report independently |
-| **Expected Output** | Active devices discovered, 0–100 health score displayed, plain-language remediation steps shown, and report exported without crashes |
-| **Actual Result** | *(Confirm after live demo with tester: System discovered home devices, displayed clear health score and fix steps, and exported HTML/JSON reports successfully)* |
-| **User Comments** | *(Record 1–2 sentences of actual feedback from your family member or supervisor)* |
-
----
+| **Tester** | *(Insert Evaluator Name & Role, e.g., Mr. Khairil Bin Anuar — Project Supervisor / Home End-User)* |
+| **Test Date** | *(DD/MM/YYYY)* |
+| **Prototype Developer** | Ivan Liew Xin Yu (`251UC250J1`) |
+| **Test Objective** | Verify that the compiled Android release (`com.ivan.wifi_guardian_app`, `v1.0.0+3`) discovers home Wi-Fi devices without root access, computes accurate 0–100 security scores with plain-language fix steps and AI explanations, checks Wi-Fi encryption/channels, generates offline Guest Wi-Fi QR cards, and exports privacy-redacted reports reliably. |
+| **Potential Test Inputs** | 1. Tap `Scan Home Wi-Fi Devices` (or enable `Presentation Demo Mode` in `Modes & Settings`).<br>2. Toggle `EN / 中文` language button.<br>3. Select Top Priority risky device, check off remediation steps, and tap `Re-Check Device Security Now`.<br>4. Open `Wi-Fi Encryption & Channels`, `Guest Wi-Fi QR Card`, `Gateway & DNS Self-Check`, and `AI Behavior Check`.<br>5. Open `Export Security Audit Report`, toggle `Privacy Mode`, and tap `Share`. |
+| **Expected Test Outputs** | 1. Connected devices listed with vendor/category labels and accurate 0–100 score + 5-tier badge.<br>2. Full UI and report text switches cleanly between English and Chinese with zero overflow.<br>3. Score increases immediately upon remediation verification; Demo changes do not alter real home records.<br>4. Encryption grade, cleanest RF channel, scannable Guest QR, gateway status, and XAI risk drivers render offline.<br>5. Redacted report hides SSID, MAC suffix, and personal aliases and launches Android Share Sheet. |
+| **Test Procedures** | 1. Install `Wi-Fi-Security-Guardian-v1.0.0.apk` on an unprivileged Android smartphone connected to home Wi-Fi.<br>2. Accept the Authorised Home Network Consent dialog and run a full live scan.<br>3. Inspect discovered devices, Private MAC badge, and Top Priority Fix checklist.<br>4. Navigate to the Protect tab and verify Camera Sniffer, AI Behavior Check, Wi-Fi Health, Guest QR, Gateway/DNS, and Watchdog.<br>5. Toggle Expert Mode to confirm Subnet Data Grid, Custom Port Sweep, and Ping/Jitter diagnostics, then export a Privacy Mode report. |
+| **Actual Test Results** | *(Record observed outcome during UAT sign-off: All automated CI & pre-UAT checks PASSED on `v1.0.0+3`; live supervisor evaluation result to be signed off here.)* |
+| **Comments by User** | *(Insert evaluator feedback and signature upon UAT completion.)* |
 
 ## 6.8 Summary
 
-Testing across unit, integration, system, security, compliance, and machine learning evaluation stages confirmed that *Wi-Fi Security Guardian* meets all functional, non-functional, and cybersecurity requirements. Automated CI checks (`flutter analyze` and `flutter test`) verified all core parsing, scoring, defensive target-blocking, and UI workflows with zero failures. Live residential Wi-Fi testing validated non-root multi-protocol discovery across mixed consumer devices, while the Google Colab benchmark verified that the 7.3 KB offline 24-tree Random Forest achieves 99.00% test accuracy and 98.87% Macro-F1 with real-time explainable risk drivers. Together, these results show that the system is reliable, privacy-preserving, and ready for practical household use.
+This chapter demonstrated the reliability, security, anomaly detection performance, and accessibility of *Wi-Fi Security Guardian* across 14 automated unit test cases, 8 integrated widget journeys, complete requirement-to-function traceability, adversarial security and Play compliance verification, debiased Random Forest v2.1 evaluation (99.29% accuracy, 99.20% Macro-F1, 11/11 anti-shortcut stress tests), 360 × 640 dp (1.5× scale) accessibility stress testing, and live residential LAN trials (`< 15 s`). Chapter 7 concludes this report by mapping objective attainment, key contributions, limitations, and recommendations for future work.

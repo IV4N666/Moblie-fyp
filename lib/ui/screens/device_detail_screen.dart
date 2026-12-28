@@ -5,6 +5,8 @@ import '../../services/scanner_service.dart';
 import '../../services/history_service.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/local_ai_service.dart';
+import '../../services/vendor_lookup_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/app_dialogs.dart';
 import '../widgets/vulnerability_card.dart';
 import 'custom_port_scan_screen.dart';
@@ -233,6 +235,7 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     final isZh = _settingsService.isChinese;
     final isExpert = _settingsService.isExpertMode;
     final device = _currentDevice;
+    final isPrivateMac = VendorLookupService.isRandomizedMac(device.macAddress);
     final devScore = device.securityScore;
     final tier = SecurityTierExtension.fromScore(devScore);
 
@@ -388,6 +391,42 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                                     ),
                                   ),
                                 ),
+                                if (isPrivateMac)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.goodSageBg,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: AppColors.goodSage
+                                            .withOpacity(0.35),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.privacy_tip_outlined,
+                                          size: 12,
+                                          color: AppColors.goodSage,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            isZh ? '隐私随机 MAC' : 'Private MAC',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.bold,
+                                              color: AppColors.goodSage,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                               ],
                             ),
                           ],
@@ -395,6 +434,40 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                       ),
                     ],
                   ),
+                  if (isPrivateMac) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.goodSageBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppColors.goodSage.withOpacity(0.3),
+                        ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.info_outline_rounded,
+                              size: 16, color: AppColors.goodSage),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              isZh
+                                  ? '现代 iPhone / Android 连 Wi-Fi 时默认开启「随机隐私 MAC 地址」以防追踪，因此无法通过网卡反查品牌——这是正常安全行为。可点下方「修改备注名称」给家人设备做标记。'
+                                  : 'Modern iOS & Android phones use a randomized Private Wi-Fi MAC by default to prevent tracking, which hides the hardware brand — this is completely normal. Tap "Rename Device" below to label it.',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppColors.deepMocha,
+                                height: 1.38,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   const Divider(color: Color(0xFFEFEBE9)),
 
@@ -714,8 +787,11 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
                   const Divider(color: Color(0xFFF5EFEB)),
                   _buildDetailRow(
                     isZh ? '物理网卡 MAC' : 'MAC Address',
-                    device.macAddress ??
-                        (isZh ? '系统隐私保护隐藏' : 'Unavailable (Hidden by OS)'),
+                    device.macAddress != null
+                        ? (isPrivateMac
+                            ? '${device.macAddress} (${isZh ? "隐私随机" : "Private"})'
+                            : device.macAddress!)
+                        : (isZh ? '系统隐私保护隐藏' : 'Unavailable (Hidden by OS)'),
                   ),
                   const Divider(color: Color(0xFFF5EFEB)),
                   _buildDetailRow(

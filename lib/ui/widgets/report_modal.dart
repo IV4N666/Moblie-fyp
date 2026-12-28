@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../models/security_model.dart';
+import '../../services/android_lan_bridge.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/report_export_service.dart';
 import '../theme/app_theme.dart';
@@ -87,6 +88,28 @@ class _ReportModalState extends State<ReportModal> {
         });
       }
     });
+  }
+
+  Future<void> _shareReport(bool isZh) async {
+    final content = _getReportContent(isZh);
+    final subject = isZh
+        ? '家庭 Wi-Fi 安全卫士体检报告 (${widget.auditResult.overallScore}/100)'
+        : 'Wi-Fi Security Guardian Report (${widget.auditResult.overallScore}/100)';
+    final ok = await AndroidLanBridge.shareText(subject: subject, text: content);
+    if (!ok && mounted) {
+      _copyToClipboard(isZh);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isZh
+                ? '当前平台无系统分享面板，已复制到剪贴板可直接粘贴发送'
+                : 'System share unavailable here — report copied to clipboard.',
+          ),
+          duration: const Duration(seconds: 2),
+          backgroundColor: AppColors.primaryWarm,
+        ),
+      );
+    }
   }
 
   @override
@@ -258,32 +281,64 @@ class _ReportModalState extends State<ReportModal> {
             const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-              child: SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  onPressed: () => _copyToClipboard(isZh),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _copied
-                        ? AppColors.safeGreen
-                        : AppColors.primaryWarm,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => _copyToClipboard(isZh),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _copied
+                            ? AppColors.safeGreen
+                            : AppColors.primaryWarm,
+                        side: BorderSide(
+                          color: _copied
+                              ? AppColors.safeGreen
+                              : AppColors.outlineWarm,
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                      icon: Icon(
+                        _copied ? Icons.check_rounded : Icons.copy_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        _copied
+                            ? (isZh ? '已复制' : 'Copied')
+                            : (isZh ? '复制报告' : 'Copy'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.bold),
+                      ),
                     ),
-                    elevation: 1,
                   ),
-                  icon: Icon(
-                      _copied ? Icons.check_rounded : Icons.copy_rounded,
-                      size: 18),
-                  label: Text(
-                    _copied
-                        ? (isZh ? '已安全复制到剪贴板！' : 'Copied to Clipboard!')
-                        : (isZh ? '一键复制当前报告' : 'Copy Current Report'),
-                    style: const TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.bold),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () => _shareReport(isZh),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryWarm,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        elevation: 1,
+                      ),
+                      icon: const Icon(Icons.share_rounded, size: 18),
+                      label: Text(
+                        isZh ? '系统分享' : 'Share',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 13.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
             ),
           ],

@@ -19,6 +19,7 @@ import 'package:wifi_guardian_app/services/scanner_service.dart';
 import 'package:wifi_guardian_app/services/security_scoring_service.dart';
 import 'package:wifi_guardian_app/services/vendor_lookup_service.dart';
 import 'package:wifi_guardian_app/services/vulnerability_db.dart';
+import 'package:wifi_guardian_app/services/wifi_radio_service.dart';
 
 void main() {
   test('core scoring, escaping, vendor, camera, persistence, and anomaly invariants', () {
@@ -1057,6 +1058,108 @@ void main() {
       expect(out, isNot(contains("Mom's Personal iPhone")));
       expect(out, contains('AA:BB:CC:**:**:**'));
     }
+
+    // 7. Phase D: Wi-Fi encryption grading, channel congestion, Guest QR payload & 220+ OUI invariants
+    expect(WifiRadioService.classifyEncryption('WPA3'), WifiEncryptionGrade.strong);
+    expect(WifiRadioService.classifyEncryption('OWE'), WifiEncryptionGrade.strong);
+    expect(WifiRadioService.classifyEncryption('WPA2'), WifiEncryptionGrade.good);
+    expect(WifiRadioService.classifyEncryption('WEP'), WifiEncryptionGrade.weak);
+    expect(WifiRadioService.classifyEncryption('OPEN'), WifiEncryptionGrade.weak);
+    expect(WifiRadioService.classifyEncryption(''), WifiEncryptionGrade.unknown);
+
+    expect(
+      NearbyWifiAp.parseSecurityFromCapabilities('[WPA2-PSK-CCMP][RSN-SAE-CCMP][ESS]'),
+      'WPA3',
+    );
+    expect(
+      NearbyWifiAp.parseSecurityFromCapabilities('[WPA2-PSK-CCMP][ESS]'),
+      'WPA2',
+    );
+    expect(
+      NearbyWifiAp.parseSecurityFromCapabilities('[WEP][ESS]'),
+      'WEP',
+    );
+    expect(
+      NearbyWifiAp.parseSecurityFromCapabilities('[ESS]'),
+      'OPEN',
+    );
+
+    expect(NetworkContext.frequencyMhzToChannel(2412), 1);
+    expect(NetworkContext.frequencyMhzToChannel(2437), 6);
+    expect(NetworkContext.frequencyMhzToChannel(2462), 11);
+    expect(NetworkContext.frequencyMhzToChannel(5180), 36);
+    expect(NetworkContext.frequencyMhzToChannel(5745), 149);
+
+    final demoRadio = WifiRadioService.demoReport();
+    expect(demoRadio.encryptionGrade, WifiEncryptionGrade.good);
+    expect(demoRadio.currentChannel, 6);
+    expect(demoRadio.congestionLevel, ChannelCongestionLevel.crowded);
+    expect(demoRadio.recommendedChannel, 11);
+    expect(demoRadio.hasSpectrumData, isTrue);
+
+    // Android 10-11 fallback reads encryption from matching SSID scanResults when securityType is empty
+    final legacyCtx = NetworkContext(
+      localIp: '192.168.1.50',
+      subnetPrefix: '192.168.1',
+      gatewayIp: '192.168.1.1',
+      wifiSsid: 'Legacy-Home',
+      frequencyMhz: 5180,
+    );
+    final legacyReport = WifiRadioService.analyze(
+      context: legacyCtx,
+      nearbyAps: const [
+        NearbyWifiAp(
+          ssid: 'Legacy-Home',
+          bssid: '00:11:22:33:44:55',
+          frequencyMhz: 5180,
+          levelDbm: -52,
+          capabilities: '[WPA2-PSK-CCMP][SAE][ESS]',
+        ),
+      ],
+    );
+    expect(legacyReport.securityProtocol, 'WPA3');
+    expect(legacyReport.encryptionGrade, WifiEncryptionGrade.strong);
+
+    // ZXing WIFI QR escaping handles \ ; , : " accurately & strong password generator is valid
+    expect(
+      GuestWifiQrPayload.build(
+        ssid: r'Home;Wi:Fi,"1"',
+        password: r'P@ss\word;1',
+        security: 'WPA',
+        hidden: true,
+      ),
+      r'WIFI:T:WPA;S:Home\;Wi\:Fi\,\"1\";P:P@ss\\word\;1;H:true;;',
+    );
+    expect(
+      GuestWifiQrPayload.build(ssid: 'Cafe', password: '', security: 'WPA'),
+      'WIFI:T:nopass;S:Cafe;P:;;',
+    );
+    final strongPwd = GuestWifiQrPayload.generateStrongPassword();
+    expect(strongPwd.length, 12);
+
+    // Expanded OUI database: 220+ entries, 100% universal unicast IEEE prefixes (zero randomized MACs)
+    final prefixes = VendorLookupService.ouiPrefixes.toList();
+    expect(prefixes.length, greaterThanOrEqualTo(220));
+    for (final p in prefixes) {
+      expect(p.length, 8, reason: 'OUI $p must be XX:YY:ZZ');
+      final firstByte = int.parse(p.substring(0, 2), radix: 16);
+      expect(
+        firstByte & 0x03,
+        0,
+        reason: 'OUI $p must be universal unicast (bit 0 & bit 1 == 0)',
+      );
+      expect(VendorLookupService.isRandomizedMac('$p:11:22:33'), isFalse);
+    }
+    expect(
+      VendorLookupService.inferVendor('', '192.168.1.33', '192.168.1.1',
+          macAddress: '00:80:77:AA:BB:CC'),
+      'Brother Industries',
+    );
+    expect(
+      VendorLookupService.inferVendor('', '192.168.1.34', '192.168.1.1',
+          macAddress: '48:B0:2D:11:22:33'),
+      'NVIDIA Shield TV',
+    );
   });
 
   testWidgets('end-to-end 3-Tab Family, Bilingual, Remediation, Report & Expert UI workflows', (tester) async {
@@ -1146,10 +1249,31 @@ void main() {
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
 
+    // Phase D: Verify Wi-Fi Encryption & Channels screen + Guest Wi-Fi QR Card screen
+    await reveal(find.text('Wi-Fi Encryption & Channels'), -160);
+    await tester.tap(find.text('Wi-Fi Encryption & Channels'));
+    await tester.pumpAndSettle();
+    expect(find.text('Modern Encryption (WPA2)'), findsOneWidget);
+    expect(find.text('Cleanest (Ch 11)'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await reveal(find.text('Guest Wi-Fi QR Card'), 120);
+    await tester.tap(find.text('Guest Wi-Fi QR Card'));
+    await tester.pumpAndSettle();
+    expect(find.text('Demo-SmartHome-WiFi-Guest'), findsWidgets);
+    expect(find.text('New Strong Password'), findsOneWidget);
+    await tester.tap(find.text('New Strong Password'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
     await reveal(find.text('Watchdog: OFF'), 140);
     await tester.tap(find.text('Watchdog: OFF'));
     await tester.pumpAndSettle();
     expect(find.text('Watchdog: ON'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
 
     await reveal(find.text('Visual Checkup Summary'), -180);
     await tester.tap(find.text('Visual Checkup Summary'));
@@ -1159,10 +1283,12 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
 
-    // 5. Open Export Audit Report Modal, toggle Privacy Mode & switch JSON/CSV formats
+    // 5. Open Export Audit Report Modal, verify Copy + Share buttons, toggle Privacy Mode & formats
     await reveal(find.text('Export Security Audit Report'), 180);
     await tester.tap(find.text('Export Security Audit Report'));
     await tester.pumpAndSettle();
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Share'), findsOneWidget);
     expect(
       find.text('Privacy Mode (Hide SSID, MAC suffix & personal labels)'),
       findsOneWidget,
@@ -1278,6 +1404,31 @@ void main() {
     await tester.tap(find.text('Protect'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+
+    // Phase D narrow-screen 1.5x verification on Wi-Fi Health & Guest QR screens
+    final protectScroll = find
+        .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down)
+        .first;
+    final wifiHealthTile = find.text('Wi-Fi Encryption & Channels');
+    await tester.scrollUntilVisible(wifiHealthTile, 160, scrollable: protectScroll);
+    await tester.ensureVisible(wifiHealthTile);
+    await tester.pumpAndSettle();
+    await tester.tap(wifiHealthTile);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    final guestQrTile = find.text('Guest Wi-Fi QR Card');
+    await tester.scrollUntilVisible(guestQrTile, 160, scrollable: protectScroll);
+    await tester.ensureVisible(guestQrTile);
+    await tester.pumpAndSettle();
+    await tester.tap(guestQrTile);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('中文'));
     await tester.pumpAndSettle();

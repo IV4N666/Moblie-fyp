@@ -18,9 +18,11 @@ import '../widgets/score_gauge.dart';
 import 'anomaly_detection_screen.dart';
 import 'device_detail_screen.dart';
 import 'expert_dashboard_view.dart';
+import 'guest_wifi_qr_screen.dart';
 import 'hidden_camera_screen.dart';
 import 'scan_summary_screen.dart';
 import 'security_tips_screen.dart';
+import 'wifi_health_screen.dart';
 
 enum DeviceFilter {
   all,
@@ -739,6 +741,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
   }
 
+  void _openWifiHealthScreen() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => WifiHealthScreen(
+          networkContext: _networkContext,
+          isDemoMode: _isDemoMode,
+          onRequestLocationPermission: _requestLocationPermission,
+        ),
+      ),
+    );
+  }
+
+  void _openGuestWifiQrScreen() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GuestWifiQrScreen(
+          initialSsid: _isDemoMode
+              ? 'Demo-SmartHome-WiFi'
+              : _networkContext?.wifiSsid,
+        ),
+      ),
+    );
+  }
+
   void _openScanSummary() {
     final audit = _lastAuditResult;
     if (audit == null) return;
@@ -1306,6 +1334,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final topPriority = _topPriorityRiskyDevice;
     final ctx = _networkContext;
     final band = ctx?.wifiBandLabel;
+    final secLabel = _isDemoMode
+        ? 'WPA2'
+        : ((ctx?.securityType ?? '').isNotEmpty ? ctx!.securityType! : null);
     final isOffline = !_isDemoMode && ctx != null && !ctx.isConnectedToWifi;
     final showLocationHelper =
         !_isDemoMode && !isOffline && ctx?.wifiSsid == 'Home Wi-Fi';
@@ -1355,85 +1386,97 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
 
-        // Friendly Family Wi-Fi Status Bar (zero /24 or MHz jargon)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: AppColors.warmCream,
+        // Friendly Family Wi-Fi Status Bar (tap to inspect WPA3/WPA2 & RF channels)
+        Material(
+          color: AppColors.warmCream,
+          borderRadius: BorderRadius.circular(18),
+          child: InkWell(
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.borderWarm),
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  isOffline ? Icons.wifi_off_rounded : Icons.wifi_rounded,
-                  color: isOffline ? AppColors.warnAmber : AppColors.primaryWarm,
-                  size: 22,
-                ),
+            onTap: isOffline ? null : _openWifiHealthScreen,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: AppColors.borderWarm),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _isDemoMode
-                          ? 'Demo-SmartHome-WiFi'
-                          : (isOffline
-                              ? (isZh ? '未连接 Wi-Fi' : 'No Wi-Fi Connected')
-                              : (ctx?.wifiSsid ??
-                                  (isZh
-                                      ? '正在读取当前 Wi-Fi...'
-                                      : 'Checking Wi-Fi...'))),
-                      style: const TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.deepMocha,
-                      ),
-                      overflow: TextOverflow.ellipsis,
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      _isDemoMode
-                          ? (isZh
-                              ? '离线沙盒演示 • 不修改真实记录'
-                              : 'Offline sandbox • Real records untouched')
-                          : (isOffline
+                    child: Icon(
+                      isOffline ? Icons.wifi_off_rounded : Icons.wifi_rounded,
+                      color: isOffline
+                          ? AppColors.warnAmber
+                          : AppColors.primaryWarm,
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _isDemoMode
+                              ? 'Demo-SmartHome-WiFi'
+                              : (isOffline
+                                  ? (isZh ? '未连接 Wi-Fi' : 'No Wi-Fi Connected')
+                                  : (ctx?.wifiSsid ??
+                                      (isZh
+                                          ? '正在读取当前 Wi-Fi...'
+                                          : 'Checking Wi-Fi...'))),
+                          style: const TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.deepMocha,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _isDemoMode
                               ? (isZh
-                                  ? '请先连上家庭 Wi-Fi 后再一键扫描'
-                                  : 'Connect to your home Wi-Fi to start scanning')
-                              : (isZh
-                                  ? '已连接家庭网络${band != null ? " • $band 频段" : ""}'
-                                  : 'Connected${band != null ? " • $band Wi-Fi" : " to local Wi-Fi"}')),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style:
-                          TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                                  ? 'WPA2 • 2.4 GHz • 点此查看加密与信道'
+                                  : 'WPA2 • 2.4 GHz • Tap for Wi-Fi Health')
+                              : (isOffline
+                                  ? (isZh
+                                      ? '请先连上家庭 Wi-Fi 后再一键扫描'
+                                      : 'Connect to your home Wi-Fi to start scanning')
+                                  : (isZh
+                                      ? '${secLabel != null ? "$secLabel • " : ""}${band != null ? "$band • " : ""}点此检测加密与信道'
+                                      : '${secLabel != null ? "$secLabel • " : ""}${band != null ? "$band • " : ""}Tap for Wi-Fi Health')),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.grey.shade700),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                  if (showLocationHelper)
+                    TextButton(
+                      onPressed: _requestLocationPermission,
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.primaryWarm,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(44, 36),
+                      ),
+                      child: Text(
+                        isZh ? '显示名称' : 'Show Name',
+                        style: const TextStyle(
+                            fontSize: 11.5, fontWeight: FontWeight.bold),
+                      ),
+                    )
+                  else if (!isOffline)
+                    const Icon(Icons.chevron_right_rounded,
+                        color: AppColors.softBrown, size: 20),
+                ],
               ),
-              if (showLocationHelper)
-                TextButton(
-                  onPressed: _requestLocationPermission,
-                  style: TextButton.styleFrom(
-                    foregroundColor: AppColors.primaryWarm,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    minimumSize: const Size(44, 36),
-                  ),
-                  child: Text(
-                    isZh ? '显示名称' : 'Show Name',
-                    style: const TextStyle(
-                        fontSize: 11.5, fontWeight: FontWeight.bold),
-                  ),
-                ),
-            ],
+            ),
           ),
         ),
         const SizedBox(height: 14),
@@ -2209,6 +2252,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             );
           },
+        ),
+        _buildProtectCard(
+          icon: Icons.wifi_lock_rounded,
+          iconColor: AppColors.safeGreen,
+          iconBg: AppColors.safeGreenBg,
+          title: isZh ? 'Wi-Fi 加密与信道体检' : 'Wi-Fi Encryption & Channels',
+          subtitle: isZh
+              ? '检查 WPA3/WPA2/WEP 加密强度与周边 2.4G/5G 信道拥挤'
+              : 'Checks WPA3/WPA2/WEP encryption & nearby channel interference',
+          onTap: _openWifiHealthScreen,
+        ),
+        _buildProtectCard(
+          icon: Icons.qr_code_2_rounded,
+          iconColor: AppColors.primaryWarm,
+          iconBg: AppColors.warmCream,
+          title: isZh ? '访客 Wi-Fi 一键二维码' : 'Guest Wi-Fi QR Card',
+          subtitle: isZh
+              ? '纯本地生成扫码连网卡，安全隔离亲友与智能家电'
+              : 'Offline scannable Wi-Fi QR card to isolate guests & IoT',
+          onTap: _openGuestWifiQrScreen,
         ),
         _buildProtectCard(
           icon: Icons.dns_outlined,

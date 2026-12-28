@@ -4,11 +4,13 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.system.Os
@@ -78,6 +80,12 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getAppFilesDir" -> result.success(filesDir.absolutePath)
+                    "getWifiSpectrumScan" -> result.success(getWifiSpectrumScan())
+                    "shareText" -> {
+                        val subject = call.argument<String>("subject") ?: "Wi-Fi Security Guardian Report"
+                        val text = call.argument<String>("text") ?: ""
+                        result.success(launchShareSheet(subject, text))
+                    }
                     "beginLanScan" -> {
                         val sid = scanSession.incrementAndGet()
                         scanCancelled = false
@@ -279,6 +287,7 @@ class MainActivity : FlutterActivity() {
             var freqMhz = 0
             var linkSpeedMbps = 0
             var rssiDbm = 0
+            var securityType = ""
             try {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
                 @Suppress("DEPRECATION")
@@ -289,6 +298,21 @@ class MainActivity : FlutterActivity() {
                     }
                     linkSpeedMbps = wi.linkSpeed
                     rssiDbm = wi.rssi
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        securityType = when (wi.currentSecurityType) {
+                            WifiInfo.SECURITY_TYPE_OPEN -> "OPEN"
+                            WifiInfo.SECURITY_TYPE_WEP -> "WEP"
+                            WifiInfo.SECURITY_TYPE_PSK -> "WPA2"
+                            WifiInfo.SECURITY_TYPE_SAE -> "WPA3"
+                            WifiInfo.SECURITY_TYPE_OWE -> "OWE"
+                            WifiInfo.SECURITY_TYPE_EAP,
+                            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE,
+                            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT -> "WPA-Enterprise"
+                            WifiInfo.SECURITY_TYPE_WAPI_PSK,
+                            WifiInfo.SECURITY_TYPE_WAPI_CERT -> "WAPI"
+                            else -> ""
+                        }
+                    }
                 }
             } catch (_: Exception) {}
 
@@ -308,11 +332,59 @@ class MainActivity : FlutterActivity() {
                 "frequencyMhz" to freqMhz,
                 "linkSpeedMbps" to linkSpeedMbps,
                 "rssiDbm" to rssiDbm,
+                "securityType" to securityType,
                 "dnsServers" to dnsList,
                 "deviceModel" to deviceModel
             )
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun getWifiSpectrumScan(): List<Map<String, Any>> {
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return emptyList()
+            @Suppress("DEPRECATION", "MissingPermission")
+            val results = wm.scanResults ?: return emptyList()
+            results
+                .sortedByDescending { it.level }
+                .distinctBy { it.BSSID ?: "${it.frequency}:${it.level}" }
+                .take(40)
+                .map { sr ->
+                    val ssidName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        sr.wifiSsid?.toString()?.trim('"') ?: ""
+                    } else {
+                        @Suppress("DEPRECATION")
+                        (sr.SSID ?: "")
+                    }
+                    mapOf(
+                        "ssid" to ssidName,
+                        "bssid" to (sr.BSSID ?: ""),
+                        "freqMhz" to sr.frequency,
+                        "levelDbm" to sr.level,
+                        "capabilities" to (sr.capabilities ?: "")
+                    )
+                }
+        } catch (_: SecurityException) {
+            emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun launchShareSheet(subject: String, text: String): Boolean {
+        if (text.isEmpty()) return false
+        return try {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(sendIntent, subject)
+            startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 

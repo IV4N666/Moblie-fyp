@@ -11,6 +11,7 @@ class NetworkContext {
   final int? frequencyMhz;   // e.g. 2437 (2.4 GHz), 5180 (5 GHz), 6115 (6 GHz)
   final int? linkSpeedMbps;  // e.g. 866 Mbps
   final int? rssiDbm;        // e.g. -52 dBm
+  final String? securityType; // e.g. WPA3, WPA2, WEP, OPEN, OWE, WPA-Enterprise
   final List<String> dnsServers;
   final bool isConnectedToWifi;
   final String? localDeviceModel;
@@ -24,6 +25,7 @@ class NetworkContext {
     this.frequencyMhz,
     this.linkSpeedMbps,
     this.rssiDbm,
+    this.securityType,
     this.dnsServers = const [],
     this.isConnectedToWifi = true,
     this.localDeviceModel,
@@ -37,7 +39,26 @@ class NetworkContext {
     return null;
   }
 
+  static int? frequencyMhzToChannel(int? mhz) {
+    if (mhz == null || mhz <= 0) return null;
+    if (mhz == 2484) return 14;
+    if (mhz >= 2412 && mhz <= 2472) return (mhz - 2407) ~/ 5;
+    if (mhz >= 5160 && mhz <= 5885) return (mhz - 5000) ~/ 5;
+    if (mhz >= 5955 && mhz <= 7115) return (mhz - 5950) ~/ 5;
+    return null;
+  }
+
   String? get wifiBandLabel => frequencyMhzToBand(frequencyMhz);
+  int? get wifiChannel => frequencyMhzToChannel(frequencyMhz);
+
+  String signalQualityLabel(bool isZh) {
+    final r = rssiDbm;
+    if (r == null) return isZh ? '正常' : 'Good';
+    if (r >= -55) return isZh ? '信号极佳' : 'Excellent';
+    if (r >= -67) return isZh ? '信号良好' : 'Good';
+    if (r >= -77) return isZh ? '信号一般' : 'Fair';
+    return isZh ? '信号较弱' : 'Weak';
+  }
 
   String? get radioSummaryLabel {
     final band = wifiBandLabel;
@@ -172,6 +193,7 @@ class NetworkInfoService {
     int? freqMhz;
     int? linkSpeed;
     int? rssi;
+    String? securityType;
     String? nativeModel;
     List<String> dnsServers = const [];
 
@@ -184,6 +206,7 @@ class NetworkInfoService {
       final f = linkInfo['frequencyMhz'];
       final ls = linkInfo['linkSpeedMbps'];
       final r = linkInfo['rssiDbm'];
+      final sec = linkInfo['securityType']?.toString().trim();
       final rawDns = linkInfo['dnsServers'];
       final dm = linkInfo['deviceModel']?.toString().trim();
       if (lip != null && isPrivateLanIpv4(lip)) wifiIp = lip;
@@ -192,6 +215,7 @@ class NetworkInfoService {
       if (f is int && f > 0) freqMhz = f;
       if (ls is int && ls > 0) linkSpeed = ls;
       if (r is int && r < 0 && r > -120) rssi = r;
+      if (sec != null && sec.isNotEmpty) securityType = sec;
       if (dm != null && dm.isNotEmpty) nativeModel = dm;
       if (rawDns is List) {
         dnsServers = rawDns
@@ -258,6 +282,7 @@ class NetworkInfoService {
       frequencyMhz: freqMhz,
       linkSpeedMbps: linkSpeed,
       rssiDbm: rssi,
+      securityType: securityType,
       dnsServers: dnsServers,
       isConnectedToWifi: hasWifi,
       localDeviceModel: nativeModel,

@@ -19,6 +19,44 @@ class AndroidLanBridge {
     }
   }
 
+  /// Reads cached Android WifiManager nearby AP spectrum scan (0 extra permissions required;
+  /// returns empty list gracefully if Location permission is not granted).
+  static Future<List<Map<String, dynamic>>> getWifiSpectrumScan() async {
+    if (!Platform.isAndroid) return const [];
+    try {
+      final res = await _channel
+          .invokeMethod<List<Object?>>('getWifiSpectrumScan')
+          .timeout(const Duration(milliseconds: 1200));
+      if (res == null) return const [];
+      final out = <Map<String, dynamic>>[];
+      for (final item in res) {
+        if (item is Map) {
+          out.add(item.map((k, v) => MapEntry(k.toString(), v)));
+        }
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Opens native Android Share Sheet (ACTION_SEND) without any extra plugin dependency.
+  static Future<bool> shareText({
+    required String subject,
+    required String text,
+  }) async {
+    if (!Platform.isAndroid || text.isEmpty) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('shareText', {
+        'subject': subject,
+        'text': text,
+      }).timeout(const Duration(milliseconds: 1500));
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<Map<String, dynamic>?> beginLanScan() async {
     if (!Platform.isAndroid) return null;
     try {

@@ -1,127 +1,138 @@
-# Wi-Fi Security Guardian: A Zero-Root Mobile IoT Security Audit System with On-Device Explainable Random Forest Anomaly Detection
+<!-- ========================================================================
+     IEEE CONFERENCE PAPER — COMPLIANT WITH IEEE_conference-template_word.docx
+     Word Transfer Checklist:
+       • Paper Size: A4 (do NOT alter template margins, 2-column width, or fonts)
+       • Font: Times New Roman throughout; NO page numbers anywhere
+       • Title & Abstract: ZERO symbols, special characters, math, or citations
+       • Headings: I. SMALL CAPS, A. Italic, 1) Indented Italic
+       • Captions: TABLE I. ABOVE table; Fig. 1. BELOW figure (cite as Fig. 1)
+       • Component Heads: ACKNOWLEDGMENT (American spelling), REFERENCES
+       • Remove all template placeholder text & unused author columns before export
+     ======================================================================== -->
 
-**Ivan Liew Xin Yu**  
-Faculty of Computing and Informatics  
-Multimedia University  
-Cyberjaya, Malaysia  
-251UC250J1 (Student ID)
+# Nonroot Multi-Protocol Residential IoT Auditing with Debiased On-Device Explainable Random Forests
 
-**Khairil Bin Anuar**  
-Faculty of Computing and Informatics  
-Multimedia University  
-Cyberjaya, Malaysia  
+| Author 1 | Author 2 |
+| :---: | :---: |
+| **Ivan Liew Xin Yu** | **Khairil Bin Anuar** |
+| *Faculty of Computing and Informatics* | *Faculty of Computing and Informatics* |
+| *Multimedia University* | *Multimedia University* |
+| Cyberjaya, Malaysia | Cyberjaya, Malaysia |
+| *(insert student MMU email or ORCID)* | *(insert supervisor MMU email or ORCID)* |
 
 ---
 
-***Abstract*—Modern residential Wi-Fi networks host diverse Internet of Things (IoT) devices that frequently ship with insecure default settings, unencrypted administrative services, and outdated firmware. Existing network auditing tools such as Nmap and Wireshark are designed for trained security specialists and rely on complex interfaces or aggressive scans that can disrupt fragile consumer hardware. This paper presents *Wi-Fi Security Guardian*, a standalone, zero-root Android mobile application that automates local smart-home security auditing without cloud dependencies. The system combines native Android non-root multi-protocol discovery (`ConnectivityManager`, `NsdManager`, paced in-process ICMP/UDP probes, two-wave IoT broadcasts, and a Kernel Layer 2 ARP oracle) with curated OWASP-aligned port probing and a transparent 0–100 deterministic risk scoring model. To detect abnormal multi-port and single-port device behaviour offline, a compact 32-tree Random Forest classifier (v2.0) trained on 12,000 samples across 18 behavioural features is exported as a 25.2 KB pure-JSON model and executed in pure Dart alongside zero-overhead Tree-Path Feature Attribution. Experimental evaluation across four candidate classifiers shows that the proposed on-device model achieves 99.08% test accuracy and 98.97% Macro F1-score at 0.0081 ms per device—49.5 times smaller than HistGradientBoosting—while providing plain-language bilingual remediation guidance, gateway HTTPS and RFC 2606 DNS hijack checks, and native `JobScheduler` anti-piggybacking alerts.**
+*Abstract*—Residential Wi-Fi networks host heterogeneous consumer Internet of Things devices that frequently expose unencrypted administrative portals, open surveillance streams, and weak default settings. Enterprise auditing utilities demand command-line proficiency and elevated privileges, whereas commercial mobile scanners rely on cloud telemetry and recurring subscriptions. Modern Android versions from Android 11 through Android 15 prevent unprivileged applications from reading kernel Address Resolution Protocol tables, leaving firewalled laptops and silent mobile devices invisible to conventional sweeps. This paper presents Wi-Fi Security Guardian, a standalone, nonroot, offline mobile security auditing application built with Flutter and native Kotlin. The application runs a five-stage nonroot discovery pipeline combining six local identity protocols, Delivery Traffic Indication Message paced unprivileged Internet Control Message Protocol probing, and a Kernel Layer-2 Address Resolution Protocol timing oracle across residential routers and mesh subnets. Discovered endpoints are audited across 33 service ports and 29 bilingual vulnerability rules using an anti-dilution deterministic health score from zero to 100. To detect subtle cross-port behavioral anomalies offline, we embed a debiased 32-tree pure-JSON Random Forest classifier trained on 14,000 profiles across 18 features, achieving 99.29 percent test accuracy and 99.20 percent Macro-F1 inside a 20.8 KB footprint with Leaf-Risk-Weighted Tree-Path explanations. Wireless encryption grading, channel congestion analysis, offline Guest Wi-Fi QR cards, and privacy-redacted sharing complete the platform. Automated tests and residential trials confirm 11 of 11 adversarial stress checks passing, zero overflow on compact displays at 1.5 times scaling, and complete home discovery in under 15 seconds.
 
-***Keywords*—IoT security, home Wi-Fi auditing, non-root Android discovery, on-device machine learning, Random Forest, explainable AI, OWASP IoT Top 10.**
+*Keywords*—Internet of Things security, residential Wi-Fi auditing, nonroot Android discovery, explainable machine learning, Random Forest, consumer cybersecurity
 
 ---
 
 ## I. INTRODUCTION
 
-The rapid growth of consumer Internet of Things (IoT) hardware—including IP cameras, smart televisions, voice assistants, smart plugs, and home hubs—has turned residential Wi-Fi networks into heterogeneous, multi-vendor environments [1], [2]. Unlike enterprise networks managed by dedicated administrators, smart homes are typically operated by non-technical homeowners who plug devices in and rarely audit their network posture [3]. Empirical studies consistently show that consumer IoT vulnerabilities stem largely from systemic configuration weaknesses such as exposed Telnet (`:23`) and plaintext HTTP (`:80`) administration panels, unencrypted MQTT (`:1883`) or CoAP (`:5683`) messaging, enabled UPnP (`:1900`), and unchanged default credentials [2], [4], [5]. Once compromised, residential IoT endpoints serve both as launchpads for large-scale distributed denial-of-service (DDoS) botnets such as Mirai [4] and as lateral entry points into private household data.
+Consumer households routinely deploy 20 to 30 heterogeneous Internet of Things (IoT) devices across a single residential Wi-Fi router, including IP surveillance cameras, smart televisions, mesh nodes, wireless printers, and smartphones [1]. Driven by aggressive cost targets and plug-and-play convenience, many consumer appliances ship with weak default credentials, unencrypted local protocols, and unmaintained firmware [2], [3]. Once exposed inside a residential local area network (LAN), insecure endpoints enable both external botnet recruitment (exemplified by Mirai's exploitation of Telnet port 23) [4] and internal lateral movement compromising household privacy [5].
 
-Although mature network security tools exist, they leave a clear gap for everyday homeowners. Command-line scanners like Nmap and deep packet analysers like Wireshark require technical training to operate and interpret, lack plain-language remediation workflows, and can destabilise resource-constrained IoT stacks when run aggressively [6], [7]. External Internet search engines such as Shodan cannot inspect devices hidden behind a home router's Network Address Translation (NAT) boundary [8]. Meanwhile, commercial mobile scanners often require mandatory user accounts and upload private home device inventories to remote cloud servers.
+Despite this threat surface, nonexpert homeowners lack practical auditing tools. Enterprise utilities such as Nmap and Wireshark require command-line fluency, root privileges, and manual interpretation while risking service disruption on fragile embedded stacks [6], [7]. External Internet scanners such as Shodan cannot inspect private RFC 1918 subnets concealed behind residential Network Address Translation (NAT) [8]. Commercial mobile scanners simplify the interface but lock core auditing alerts behind paid subscriptions and upload private household inventories to remote servers. Meanwhile, Android 11 through Android 15 SELinux restrictions prohibit unprivileged applications from reading `/proc/net/arp` or opening raw packet sockets, causing naive mobile scanners to overlook firewalled workstations and silent smartphones.
 
-To address these limitations, this paper presents *Wi-Fi Security Guardian*, a standalone, zero-root Android mobile application developed with Flutter, Dart, and native Android Kotlin APIs. The main contributions of this work are:
-1. A non-root, multi-protocol Android LAN discovery pipeline that supports `/24` routers and `/22` mesh Wi-Fi subnets and detects silent firewalled hosts via a Kernel Layer 2 ARP oracle.
-2. A transparent 0–100 deterministic risk scoring engine paired with a 25.2 KB offline 32-tree Random Forest v2.0 anomaly detector and Tree-Path Explainable AI (XAI) risk drivers that run in pure Dart with zero native machine learning libraries.
-3. A privacy-preserving, dual-mode (Family and Expert) mobile platform featuring bilingual guidance, anti-piggybacking baseline tracking, gateway HTTPS and RFC 2606 DNS hijack self-checks, a native `JobScheduler` background watchdog, and an RFC 1918 private-LAN defensive target guard.
+To overcome these barriers simultaneously, this paper presents the design, implementation, and evaluation of *Wi-Fi Security Guardian*, a standalone, nonroot, offline-first Android security auditing application. Our main contributions are fourfold:
 
----
+1. A five-stage nonroot Android discovery engine uniting six local identity protocols, Delivery Traffic Indication Message (DTIM) paced unprivileged Internet Control Message Protocol (ICMP) probing, native Android Network Service Discovery (`NsdManager`), and a Kernel Layer-2 Address Resolution Protocol (ARP) timing oracle with Proxy-ARP false-positive protection across `/24` and `/22` mesh networks.
+2. An anti-dilution deterministic 0–100 household scoring framework covering 33 audited service ports and 29 bilingual vulnerability definitions aligned with the Open Worldwide Application Security Project (OWASP) IoT Top 10 [9], paired with gateway HTTPS/DNS-hijack self-checks, Wi-Fi encryption/channel analysis, and offline Guest Wi-Fi Quick Response (QR) isolation cards.
+3. A debiased, 20.8 KB pure-JSON 32-tree on-device Random Forest classifier (v2.1) achieving 99.29% test accuracy and 99.20% Macro-F1 across 18 features, defeating media-port and low-ratio shortcut learning (11/11 stress tests) while producing bilingual Leaf-Risk-Weighted Tree-Path explanations completely offline.
+4. Comprehensive engineering verification spanning automated unit, integration, security-guard, small-screen accessibility (360 × 640 dp at 1.5× scale), and live residential LAN evaluations.
 
 ## II. RELATED WORK
 
-Home network auditing combines host discovery, service probing, manufacturer identification, and behavioural risk analysis. Traditional desktop scanners rely on Layer 2 Address Resolution Protocol (ARP) broadcasts via raw sockets (e.g., Scapy or libpcap), which operate at the kernel frame level and bypass ICMP-blocking host firewalls [6], [9]. However, modern Android versions (API 29–35) restrict direct access to `/proc/net/arp` and raw sockets for non-root applications, motivating hybrid non-root discovery methods that combine multicast service browsing (mDNS/DNS-SD [10], SSDP/UPnP, NetBIOS) with bounded transport probes [11].
+Residential network visibility has been studied across active probing, passive inspection, and behavioral profiling paradigms [10]. Active Layer-2 ARP scanning bypasses host ICMP firewalls reliably on privileged desktops [6], [11], whereas passive capture tools such as Wireshark require monitor-mode radios or switch port mirroring unavailable to typical families [7]. Hybrid mobile methods therefore pair multicast discovery standards, including Multicast DNS (mDNS, RFC 6762) [12], Simple Service Discovery Protocol (SSDP/UPnP), NetBIOS, and Constrained Application Protocol (CoAP, RFC 7252) [13], with careful nonintrusive active probes to avoid crashing low-memory IoT nodes [10], [14].
 
-For vulnerability assessment, OWASP's IoT Top 10 framework [12] and empirical Mirai analyses [4] highlight that probing a curated catalogue of high-risk ports achieves strong risk coverage while avoiding the denial-of-service overhead of full 65,535-port sweeps [11]. To improve consumer comprehension, deterministic penalty scoring from a 100-point baseline offers immediate transparency [3], while supervised and unsupervised machine learning models—including Random Forests [13] and behaviour-based device profiling [14]—provide stronger sensitivity to unusual multi-port combinations. Yet deploying heavyweight neural or boosting models on mobile devices often introduces large native dependencies or cloud privacy risks. Our work bridges this gap by exporting a compact 32-tree Random Forest into a 25.2 KB pure-JSON ensemble executed directly inside the mobile UI runtime.
-
----
+For behavioral classification, Kostas *et al.* demonstrated in IoTDevID that compact decision-tree ensembles classify IoT device behavior efficiently [15]. Random Forests [16], trained via scikit-learn [17], provide strong accuracy on tabular security features while avoiding the cloud dependency and gigabyte memory footprints of Large Language Model (LLM) vulnerability frameworks [18]. However, consumer security meta-analyses show that technical alerts fail to trigger protective action unless paired with plain-language explanations and low-friction remediation guidance [19]. *Wi-Fi Security Guardian* addresses this gap by combining nonroot mobile visibility, debiased explainable tree ensembles, and bilingual step-by-step family remediation in a strictly offline package.
 
 ## III. SYSTEM ARCHITECTURE AND METHODOLOGY
 
-*Wi-Fi Security Guardian* adopts a four-tier local architecture—Presentation Layer, Processing Engine Layer, Local Storage Layer, and Output Layer—running entirely inside the user's Android handset with zero external cloud backend.
+### A. Four-Tier Hybrid Mobile Architecture
 
-### A. Zero-Root Multi-Protocol LAN Discovery
-When a homeowner initiates a scan, the Flutter engine invokes a native Kotlin `MethodChannel` (`wifi_guardian/lan`) that acquires a `WifiManager.MulticastLock`, binds process sockets to `TRANSPORT_WIFI`, and reads exact subnet CIDR prefix length, gateway IP, DNS servers, Wi-Fi radio band (`2.4 / 5 / 6 GHz`), and link speed via `ConnectivityManager.getLinkProperties()`. Discovery proceeds in three stages:
-1. **Paced In-Process ICMP & UDP-33434 Sweep:** A 72-thread Kotlin pool transmits unprivileged `SOCK_DGRAM IPPROTO_ICMP` echo packets paced at 4 ms intervals (preventing router DTIM drops) alongside connected UDP probes to port `33434` to catch smartphones that drop ICMP but reply with `PortUnreachableException`.
-2. **Passive & Two-Wave IoT Broadcast Discovery:** Android `NsdManager` browses 8 high-yield smart-home service types (serialized safely under AOSP's 10-listener cap) while Dart sends non-intrusive LAN multicast/broadcast probes for mDNS (`224.0.0.251:5353`), SSDP/UPnP (`:1900`), NetBIOS (`:137`), Xiaomi miIO (`:54321`), WS-Discovery (`:3702`), TP-Link Kasa XOR (`:9999`), Tapo (`:20002`), Tuya (`:6666/:6667`), WiZ (`:38899`), and CoAP (`:5683`).
-3. **Kernel Layer 2 ARP Oracle:** For silent IPs (e.g., Windows laptops with Public Firewall enabled), a bounded TCP connect to port `445` distinguishes offline hosts (`NoRouteToHostException` / `EHOSTUNREACH`) from ARP-responsive silent hosts (`SocketTimeoutException`), protected by a Proxy-ARP guard.
+The application separates responsibilities across four decoupled tiers: (1) a Flutter Material 3 presentation layer offering a three-tab Family mode (`Home`, `Devices`, `Protect`) and an Expert Technical Heads-Up Display (HUD) in English and Chinese; (2) a processing layer comprising 16 pure-Dart services communicating over a 12-method Flutter `MethodChannel` (`wifi_guardian/lan`) with native Android Kotlin (`MainActivity.kt` and `WifiWatchdogJobService.kt`); (3) an offline local storage and knowledge tier storing per-network bucketed JSON state atomically inside Android's private `Context.getFilesDir()` alongside a 274-entry universal IEEE Organizationally Unique Identifier (OUI) registry and the 20.8 KB AI model; and (4) an output tier generating bilingual, privacy-redacted Markdown, HTML, JSON, and Comma-Separated Values (CSV) reports shared via native Android `Intent.ACTION_SEND`.
 
-### B. Deterministic Scoring and Gateway Self-Check
-Each discovered host is probed non-intrusively against a curated catalogue of high-risk IoT ports (`320 ms` timeout, max 20 parallel sockets). Starting from 100 points, open risky ports deduct CVSS-aligned penalties (e.g., Telnet `:23` `-35`, Redis/MongoDB `-30`, FTP `:21` `-25`, HTTP `:80` `-20`, UPnP `:1900` `-15`) and map each device and overall network into five tiers (`EXCELLENT`, `GOOD`, `FAIR`, `POOR`, `CRITICAL`). In parallel, a read-only Gateway Self-Check verifies whether router admin port `:80` redirects to encrypted HTTPS (`:443`) and performs an RFC 2606 `.invalid` NXDOMAIN lookup [15] to detect DNS hijacking.
+### B. Five-Stage Nonroot Discovery and Six-Protocol Identity
 
-### C. On-Device Explainable Random Forest AI
-To detect abnormal behavioural profiles offline, each device is mapped to an 18-feature vector covering device category, open port count, insecure port count, insecure ratio, binary flags for Telnet, legacy cleartext services, HTTP, HTTPS/SSH, RTSP camera streams, MQTT/CoAP, UPnP, SMB/RDP, databases, printer/media ports, banner leakage, maximum CVSS score, capped RTT, and trust status.
+To recover firewalled laptops, silent mobile handsets, and `/22` mesh clients (up to 1,022 hosts) without root access, the scanner executes five weighted stages while acquiring an Android `WifiManager.MulticastLock` and binding sockets to direct non-VPN `TRANSPORT_WIFI`:
 
-A 32-tree Random Forest (`max_depth = 8`, `min_samples_leaf = 3`, `max_features = 'sqrt'`, `class_weight = 'balanced'`) is trained offline in Google Colab using `scikit-learn` [16] over 12,000 stratified residential/IoT behavioural samples across four classes (`normal`, `low`, `suspicious`, `critical`) and exported into a 25.2 KB pure-JSON tree array. On the phone, the ML anomaly score is blended with deterministic rule risk using a rule-floor and high-confidence elevation safeguard:
+1. *Stage 1 (Multicast, IoT Broadcasts, and Phase-0 UDP):* Executes two-wave mDNS (25 core services, 360 ms wave spacing crossing DTIM sleep cycles), native `NsdManager` (8 service types safely below the AOSP 10-listener limit), SSDP/UPnP XML, and two-wave local IoT broadcasts (Xiaomi miIO `54321`, TP-Link Kasa `9999`, Tapo `20002`, WiZ `38899`, WS-Discovery `3702`, NetBIOS `137`, CoAP `5683`, and passive Tuya `6666/6667`). Confirmed UDP responders on ports 1900, 5353, and 5683 are harvested directly for Stage 5.
+2. *Stage 2 (Native Paced ICMP and UDP Sweep):* A 72-thread Kotlin executor issues unprivileged `IPPROTO_ICMP` datagrams with UDP `:33434` unreachable fallback at 4 ms pacing (~25 packets per 100 ms) to avoid router Content After Beacon (CAB) drops.
+3. *Stage 3 (Batched TCP Wake and Reset Confirmation):* Probes 5 to 10 hosts concurrently, treating active TCP Reset (`RST`) packets (`ECONNREFUSED`) as positive liveness confirmation for zero-open-port devices.
+4. *Stage 4 (Kernel Layer-2 ARP Timing Oracle):* Remaining quiet IPs are probed in 64-IP waves on TCP `:445` with 13 ms pacing (~7.5 ARP requests per 100 ms) and a 3,650 ms timeout. If a host is absent, the Linux kernel aborts early with `NoRouteToHostException` (`EHOSTUNREACH`) at approximately 3,050 ms after failed ARP retries; if the host resolves Layer-2 ARP and silently drops the TCP SYN at its firewall, the socket reaches `SocketTimeoutException` at 3,650 ms, identifying the stealth host without root. A Proxy-ARP guard discards stealth batches exceeding wave or global thresholds (`> 35` hits).
+5. *Stage 5 (Port Audit, Identity Fusion, and OUI/Privacy MAC Check):* Audits 30 TCP ports plus the three Phase-0 UDP services, fuses six identity protocols (direct router DNS-PTR, mDNS/NSD, SSDP/UPnP, NetBIOS, Chromecast Eureka JSON, and HTTP/TLS metadata) while rejecting raw UUIDs and 16-hex tokens, checks the IEEE Locally Administered bit (`firstByte & 0x02 != 0`) to surface a reassuring Private MAC educational badge, and resolves universal hardware MACs against 274 validated OUI prefixes.
 
-$$S_{\text{final}} = \max\bigl(S_{\text{rule}},\; 0.65\,S_{\text{rule}} + 0.35\,S_{\text{ML}},\; \mathbb{I}(C_{\text{ML}}\ge 0.55)\cdot 0.85\,S_{\text{ML}}\bigr) \tag{1}$$
+### C. Anti-Dilution Scoring, Gateway, and Wireless Radio Checks
 
-Equation (1) guarantees that deterministic critical alerts (such as an active Telnet backdoor on a camera) are never diluted downward by statistical predictions. During tree traversal, the inference engine also accumulates risk-weighted split counts along each root-to-leaf path, producing normalized **Tree-Path Feature Attribution** (`topDrivers`) so non-technical users see plain-language reasons for every flagged device.
+Each host starts at 100 points and deducts severity-weighted penalties across 27 risky rules (`-35` Telnet/Mirai, `-30` Redis/MongoDB/Dahua DVR, `-25` FTP, `-20` HTTP/TFTP/UPnP/SNMP/VNC/databases/Hikvision, `-15` SMB/MQTT/RDP/CoAP/HTTP-Alt/RTMP/MJPEG/RTSP-Alt, `-10` RTSP/JetDirect, `-5` mDNS/Tuya), while SSH (22) and HTTPS (443) carry zero penalty. To prevent large households from masking a single critical camera through mean averaging, network scores apply critical-host and unknown-host deductions plus hard anti-dilution ceilings: any Critical host caps the network at `<= 69` (`FAIR`), and any High host caps it at `<= 84` (`GOOD`). Complementary modules verify same-host gateway HTTPS redirects, test RFC 2606 `.invalid` NXDOMAIN DNS hijacking [20], grade Wi-Fi WPA3/WPA2/WEP encryption (API 31+ `WifiInfo.currentSecurityType` with Android 10–11 capability fallback), evaluate 2.4 GHz `±2` adjacent-channel interference to recommend the cleanest channel, and generate offline ZXing Guest Wi-Fi QR cards.
 
----
+### D. Debiased On-Device Random Forest v2.1 and Explainability
 
-## IV. IMPLEMENTATION AND ETHICAL SAFEGUARDS
+A 32-tree Random Forest (`max_depth = 8`, `min_samples_leaf = 3`, `class_weight = balanced`) was trained in scikit-learn across 18 features capturing device role, open and insecure port ratios, specific protocol flags (Telnet, legacy cleartext, HTTP, HTTPS/SSH, camera streams, IoT, UPnP, workstation, database, printer/media), banner disclosure, peak CVSS score, capped latency, and whitelist trust. During development, stress testing of version 2.0 (`N = 12,000`) revealed two shortcut-learning errors: benign media ports masked critical Redis exposure on a laptop, and five safe ports diluted Telnet exposure below an `insecure_ratio <= 0.167` split on a NAS. Version 2.1 expanded the corpus to `N = 14,000` (4,200 normal, 2,800 low, 3,500 suspicious, 3,500 critical; 80/20 stratified split), injected mixed-benign-plus-critical profiles, equalized latency (`lognormal(2.4, 0.7)`) across all four classes, and exported a 20.8 KB pure-JSON forest.
 
-The application is implemented in Dart (Flutter 3.22.x) and Kotlin (Android API 21–35) with only two runtime Dart packages (`network_info_plus` and `permission_handler`) and zero extra Android Gradle libraries. All local persistence uses sandboxed JSON files (`guardian_settings.json` and `guardian_history.json`), while periodic background anti-piggybacking checks run via Android's native `JobScheduler` (`WifiWatchdogJobService.kt`) restricted to `NETWORK_TYPE_UNMETERED` Wi-Fi networks.
+At inference time, continuous ML risk is computed as $S_{\text{ML}} = \mathrm{clamp}_{[0,1]}(0.25\,p_1 + 0.60\,p_2 + p_3)$ and blended with seven deterministic role baselines $S_{\text{rule}}$ using a Rule-Floor plus ML-Elevation equation:
 
-To prevent misuse and support app-store privacy compliance, three safeguards are enforced in code: (1) a mandatory first-launch *Authorised Home Network Notice*, (2) an RFC 1918 private-LAN target guard [17] (`isAllowedLocalTarget()`) that blocks public IPs and external domains in diagnostic tools, and (3) `NEARBY_WIFI_DEVICES` (`neverForLocation`) permissions with zero cloud telemetry. Every push to GitHub triggers automated CI (`flutter analyze --no-pub --no-fatal-infos`, `flutter test --no-pub`, release APK compilation, and `SHA-256` checksum publication).
+$$S_{\text{final}} = \mathrm{clamp}_{[0,1]}\!\left(\max\!\left(S_{\text{rule}},\; 0.65\,S_{\text{rule}} + 0.35\,S_{\text{ML}},\; \mathbb{I}(C_{\text{ML}} \ge 0.55)\cdot 0.85\,S_{\text{ML}}\right)\right) \tag{1}$$
 
----
+where $C_{\text{ML}} = \max_k p_k$ is model confidence and $\mathbb{I}(\cdot)$ is the indicator function. For trees whose leaf risk reaches at least 0.25, Leaf-Risk-Weighted Tree-Path Attribution credits each actionable risk-triggering split feature once per tree (inverting protective HTTPS/SSH and trust flags while excluding nonactionable role, media, and latency features) and normalizes the top three drivers to sum to 1.00.
+
+## IV. IMPLEMENTATION AND SECURITY HARDENING
+
+The production Android package (`com.ivan.wifi_guardian_app`, version `1.0.0+3`) compiles 35 Dart files (18,985 lines) and four Android native files (957 lines) using Flutter 3.22 and only three runtime Dart packages (`network_info_plus`, `permission_handler`, `qr_flutter`). The manifest requests eight minimal permissions (`INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, optional `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, and optional `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` gated behind a pre-prompt rationale explaining zero GPS usage) and enforces `android:allowBackup="false"`.
+
+Persistence uses schema-version-2 JSON buckets keyed by `<ssid>|<cidr>` inside `Context.getFilesDir()` via serialized atomic `.tmp`-to-rename writes with automatic corrupt-file recovery and memory-isolated Demo checklists. An optional native Android `JobScheduler` watchdog (`WifiWatchdogJobService.kt`) runs unmetered checks every 6 hours strictly when attached to the saved home CIDR subnet, synchronizing only homeowner-approved `knownSafeIps`. Defensive hardening further enforces post-DNS RFC 1918 local-only targeting (blocking public, decimal/hex integer, octal, IPv6, and URL userinfo bypasses), CSV spreadsheet formula neutralization, HTML/Markdown XSS escaping, R8/ProGuard shrinking, and automated GitHub Actions APK/AAB plus SHA-256 releases.
 
 ## V. EXPERIMENTAL EVALUATION
 
-### A. Automated Verification and Live Network Testing
-Automated unit and widget tests (`test/smoke_test.dart`) verified all 10 core subsystems—including monotonic scoring, `/22` mesh CIDR math, six-protocol binary/XML parsers (Xiaomi miIO, Kasa XOR, WS-Discovery, UPnP, NetBIOS, mDNS), anti-piggybacking diffs, RFC 1918 target blocking, Gateway HTTPS/DNS classification, RFC 3550 ping jitter [18], and end-to-end Family/Expert UI workflows—with 100% pass rate and zero static analysis warnings. On a live residential Wi-Fi network (`192.168.0.0/24`), the Android APK discovered the gateway router, smartphones, firewalled Windows laptop, Smart TV (`unifi-TV`), Xiaomi miIO device, and a stealth TP-Link endpoint in under 15 seconds without disrupting device operation.
+### A. Machine Learning Evaluation and Anti-Shortcut Stress Testing
 
-### B. On-Device Machine Learning Evaluation
-On the held-out test set (`N = 2,400`), the bundled 32-tree Random Forest v2.0 achieved **99.08% Test Accuracy** and **98.97% Macro F1-Score**, with **1.00 precision and 1.00 recall** on both `normal` (`n = 780`) and `critical` (`n = 540`) classes (Fig. 1), and passed 7/7 real-world edge-case stress scenarios (including single-port zero-CVSS Mirai `:2323` and exposed Redis `:6379`).
+Table I compares the four candidate classifiers evaluated during v2.0 architectural selection (`N = 12,000`, 5-fold stratified CV Macro-F1 and held-out 20% test split) against the final deployed debiased Random Forest v2.1 (`N = 14,000`, 2,800 held-out test samples). Random Forest v2.1 improves test accuracy to 99.29% and Macro-F1 to 99.20% while shrinking serialized JSON size from 25.2 KB to 20.8 KB (59.9× smaller than HistGradientBoosting). In addition, v2.1 passes all 11 real-world and adversarial stress scenarios (including clean iPhone, benign Cast/AirPlay TV, secured zero-port cloud camera, single-port Mirai `:2323` and Redis `:6379` at zero CVSS, MacBook AirPlay plus Redis [`score >= 0.70`], and NAS five-safe-ports plus Telnet [`score >= 0.75`]) while emitting normalized top-three XAI drivers. Fig. 1 and Fig. 2 show the v2.1 evaluation charts and four-model benchmark.
 
-*Fig. 1. Confusion matrix and Top 12 behavioural feature importances of the 32-tree on-device Random Forest v2.0 (`fyp_ai_evaluation_charts_v2.png`).*
+TABLE I  
+MODEL SELECTION BENCHMARK (V2.0) AND DEPLOYED DEBIASED RANDOM FOREST (V2.1)
 
-To evaluate the accuracy-versus-footprint trade-off for mobile deployment, four classifiers were benchmarked under 5-Fold Stratified Cross-Validation and holdout testing (Table I and Fig. 2).
+| Model and Evaluation Stage | Corpus (`N`) | 5-Fold CV F1 (%) | Test Acc. (%) | Macro-F1 (%) | Footprint / Stress Result |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| Logistic Regression (v2.0) | 12,000 | 99.10 | 99.29 | 99.20 | 2.1 KB; linear, no tree XAI |
+| Decision Tree `d=8` (v2.0) | 12,000 | 97.78 | 97.79 | 97.54 | 3.7 KB; higher variance |
+| HistGradientBoosting (v2.0) | 12,000 | 99.64 | 99.75 | 99.72 | 1,246.4 KB (~60× larger) |
+| Random Forest `32t, d=8` (v2.0) | 12,000 | 99.00 | 99.08 | 98.97 | 25.2 KB; 2 shortcut gaps |
+| **Random Forest v2.1 (Deployed)** | **14,000** | — | **99.29** | **99.20** | **20.8 KB JSON; 11/11 PASS** |
 
-**TABLE I. FOUR-MODEL ABLATION BENCHMARK COMPARISON (`N = 12,000`)**
+*(Insert 300 DPI Colab v2.1 confusion matrix and feature importance chart exported from Code Cell 4 of `ml/train_local_ai_colab.ipynb` here.)*  
+Fig. 1. Confusion matrix and top feature importances of the deployed 32-tree debiased Random Forest v2.1 classifier (20.8 KB pure JSON).
 
-| Model | 5-Fold CV F1 | Test Acc | Test Macro-F1 | Footprint (KB) | Latency (ms/dev) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression | 0.9910 | 0.9929 | 0.9920 | 2.1 | 0.0024 |
-| Decision Tree (`d=8`) | 0.9778 | 0.9779 | 0.9754 | 3.7 | 0.0004 |
-| **Random Forest v2.0 (32t, Ours)** | **0.9900** | **0.9908** | **0.9897** | **25.2** | **0.0081** |
-| HistGradientBoosting | 0.9964 | 0.9975 | 0.9972 | 1246.4 | 0.0444 |
+*(Insert 300 DPI Colab 4-model comparison chart exported from Code Cell 6 of `ml/train_local_ai_colab.ipynb` here.)*  
+Fig. 2. Accuracy, Macro-F1, and footprint comparison across candidate classifiers leading to the v2.1 Random Forest selection.
 
-*Fig. 2. Classification Macro-F1 and serialised storage footprint comparison across four candidate models (`fyp_model_benchmark_v2.png`).*
+### B. Automated Verification, Security Guards, and Accessibility
 
-As shown in Table I, our 32-tree pure-JSON Random Forest v2.0 stays within 0.75% Macro-F1 of `HistGradientBoosting` while reducing model footprint by **49.5×** (`25.2 KB` vs. `1,246.4 KB`) and accelerating inference by **5.5×** (`0.0081 ms` vs. `0.0444 ms` per device), while outperforming a single Decision Tree (`97.54%`) and preserving direct Tree-Path XAI interpretability.
+All seven top-level automated test blocks in `test/smoke_test.dart` (1,441 lines) execute cleanly with zero analyzer warnings on GitHub Actions (`flutter analyze` and `flutter test`). Verification covers 14 unit test cases (anti-dilution caps on 20-host networks, `/22` mesh CIDR math, 6-protocol binary parsers, 274/274 universal unicast OUI invariants [`firstByte & 0x03 == 0`], same-host HTTPS redirect checks, Scan 3 stranger persistence, MAC spoof alerts, atomic per-network bucket isolation, CSV/Markdown sanitization, Wi-Fi channel recommendation, and ZXing QR escaping) plus eight end-to-end widget workflows. Under a strict small-screen accessibility test (`360 × 640` logical dp at `1.5×` font scale), all three Family tabs, `WifiHealthScreen`, `GuestWifiQrScreen`, and live English-to-Chinese switching render with zero `RenderFlex` exceptions.
 
----
+### C. Live Residential LAN Field Trial
+
+Evaluated on an unprivileged Android smartphone attached to a residential TM Unifi `192.168.0.0/24` Wi-Fi network, the five-stage pipeline completed full discovery and auditing in under 15 seconds with zero device disruptions. It uncovered the Unifi gateway router (following a `/cgi-bin/index2.asp` login redirect), a Skyworth smart television (preferring UPnP `unifi-TV` over a noisy 16-hex Spotify identifier), a Xiaomi miIO appliance on `.98`, a firewalled Windows laptop via the Kernel L2 ARP oracle and `TTL = 128` heuristic, a stealth TP-Link endpoint (`40:3F:8C`), and household Android handsets.
 
 ## VI. CONCLUSION AND FUTURE WORK
 
-This paper presented *Wi-Fi Security Guardian*, a zero-root, privacy-first Android security audit application designed to make home IoT risk assessment accessible to non-technical families. By uniting native multi-protocol LAN discovery, transparent 0–100 deterministic scoring, a 25.2 KB offline Explainable Random Forest v2.0 model, gateway HTTPS/DNS self-checks, and native background watchdog alerts, the system closes the usability and privacy gaps left by enterprise and cloud-dependent tools. Future work will focus on hybrid fine-tuning with labelled real-world IoT traffic datasets (such as CICIoT2023 and IoT-23), optional read-only router API integration for per-device 2.4/5/6 GHz band mapping, and an iOS port using Apple's `NWBrowser` framework.
-
----
+This paper presented *Wi-Fi Security Guardian*, demonstrating that comprehensive residential IoT vulnerability auditing, firewalled-host discovery, wireless encryption and channel optimization, Guest Wi-Fi QR isolation, and explainable 20.8 KB machine learning anomaly profiling can run reliably on unprivileged Android smartphones with 100% offline privacy. Future work will extend the feature vector with cross-scan temporal signals and node-delta TreeSHAP attribution (AI v3.0), add Bahasa Melayu localization and optional read-only router API plugins, and implement native Swift `NWBrowser` adapters for iOS.
 
 ## ACKNOWLEDGMENT
 
-The authors thank the Faculty of Computing and Informatics, Multimedia University, Malaysia, for supporting this Final Year Project (`FYP01-CS-T2610-885`), as well as the open-source communities behind Flutter, Dart, scikit-learn, and the IEEE OUI registry.
-
----
+The authors thank the Faculty of Computing and Informatics, Multimedia University, Cyberjaya, Malaysia, for institutional support and infrastructure throughout this project.
 
 ## REFERENCES
 
 [1] A. Chakraborty, M. Islam, F. Shahriyar, S. Islam, H. U. Zaman, and M. Hasan, "Smart home system: A comprehensive review," *J. Electr. Comput. Eng.*, vol. 2023, pp. 1–30, 2023.
 
-[2] Y. R. Siwakoti, M. Bhurtel, D. B. Rawat, A. Oest, and R. C. Johnson, "Advances in IoT security: Vulnerabilities, enabled criminal services, attacks and countermeasures," *IEEE Internet Things J.*, 2023.
+[2] M. A. Al-Garadi, A. Mohamed, A. K. Al-Ali, X. Du, I. Ali, and M. Guizani, "A survey of machine and deep learning methods for Internet of Things (IoT) security," *IEEE Commun. Surveys Tuts.*, vol. 22, no. 3, pp. 1646–1685, 2020.
 
-[3] H. U. Khan et al., "Systematic analysis of safety and security risks in smart homes," *Comput., Mater. Continua*, vol. 68, no. 1, pp. 1409–1428, 2021.
+[3] H. U. Khan *et al.*, "Systematic analysis of safety and security risks in smart homes," *Comput., Mater. Continua*, vol. 68, no. 1, pp. 1409–1428, 2021.
 
 [4] G. Gallopeni, B. Rodrigues, M. Franco, and B. Stiller, "A practical analysis on Mirai botnet traffic," in *Proc. IFIP Netw. Conf. (Networking)*, 2020, pp. 667–668.
 
-[5] Y. Zhao, G. Cheng, Y. Duan, Z. Gu, Y. Zhou, and L. Tang, *Secure IoT Edge: Threat Situation Awareness Based on Network Traffic*. Elsevier, 2021.
+[5] Y. R. Siwakoti, M. Bhurtel, D. B. Rawat, A. Oest, and R. C. Johnson, "Advances in IoT security: Vulnerabilities, enabled criminal services, attacks and countermeasures," *IEEE Internet Things J.*, vol. 10, no. 13, pp. 11224–11239, 2023.
 
 [6] D. B. Cruz, J. R. Almeida, and J. L. Oliveira, "Open source solutions for vulnerability assessment: A comparative analysis," *IEEE Access*, vol. 11, pp. 100234–100255, 2023.
 
@@ -129,22 +140,26 @@ The authors thank the Faculty of Computing and Informatics, Multimedia Universit
 
 [8] T. Babenko, K. Kolesnikova, O. Abramkina, and Y. Vitulyova, "Automated OSINT techniques for digital asset discovery and cyber risk assessment," *Computers*, vol. 14, no. 10, p. 430, 2025.
 
-[9] A. Majumdar, S. Raj, and T. Subbulakshmi, "ARP poisoning detection and prevention using Scapy," *J. Phys.: Conf. Ser.*, vol. 1911, p. 012022, 2021.
+[9] OWASP, "OWASP IoT Top 10," Open Worldwide Application Security Project, 2018. [Online]. Available: https://owasp.org/www-pdf-archive/OWASP-IoT-Top-10-2018-final.pdf
 
-[10] S. Cheshire and M. Krochmal, *Multicast DNS*, RFC 6762, IETF, Feb. 2013.
+[10] M. H. Hayat, A. Liaqat, L. Shoaib, and A. R. Chishti, "A comprehensive review of IoT vulnerability scanning: Active, passive, and hybrid methodologies," *J. Inf. Secur. Res.*, vol. 6, no. 1, pp. 1–16, 2025.
 
-[11] M. H. Hayat, A. Liaqat, L. Shoaib, and A. R. Chishti, "A comprehensive review of IoT vulnerability scanning: Active, passive, and hybrid methodologies," *J. Inf. Secur. Res.*, vol. 6, no. 1, pp. 1–16, 2025.
+[11] A. Majumdar, S. Raj, and T. Subbulakshmi, "ARP poisoning detection and prevention using Scapy," *J. Phys.: Conf. Ser.*, vol. 1911, p. 012022, 2021.
 
-[12] OWASP, *OWASP IoT Top 10*, 2018. [Online]. Available: https://owasp.org/www-pdf-archive/OWASP-IoT-Top-10-2018-final.pdf
+[12] S. Cheshire and M. Krochmal, "Multicast DNS," IETF RFC 6762, Feb. 2013.
 
-[13] L. Breiman, "Random forests," *Mach. Learn.*, vol. 45, no. 1, pp. 5–32, 2001.
+[13] Z. Shelby, K. Hartke, and C. Bormann, "The Constrained Application Protocol (CoAP)," IETF RFC 7252, Jun. 2014.
 
-[14] K. Kostas, M. Just, and M. A. Lones, "IoTDevID: A behavior-based device identification method for the IoT," *IEEE Internet Things J.*, vol. 9, no. 23, pp. 23741–23749, 2022.
+[14] Y. Zhao, G. Cheng, Y. Duan, Z. Gu, Y. Zhou, and L. Tang, "Secure IoT edge: Threat situation awareness based on network traffic," *Future Gener. Comput. Syst.*, vol. 115, pp. 297–310, 2021.
 
-[15] D. Eastlake and A. Panitz, *Reserved Top Level DNS Names*, RFC 2606, IETF, June 1999.
+[15] K. Kostas, M. Just, and M. A. Lones, "IoTDevID: A behavior-based device identification method for the IoT," *IEEE Internet Things J.*, vol. 9, no. 23, pp. 23741–23749, 2022.
 
-[16] F. Pedregosa et al., "Scikit-learn: Machine learning in Python," *J. Mach. Learn. Res.*, vol. 12, pp. 2825–2830, 2011.
+[16] L. Breiman, "Random forests," *Mach. Learn.*, vol. 45, no. 1, pp. 5–32, 2001.
 
-[17] Y. Rekhter, B. Moskowitz, D. Karrenberg, G. J. de Groot, and E. Lear, *Address Allocation for Private Internets*, RFC 1918, IETF, Feb. 1996.
+[17] F. Pedregosa *et al.*, "Scikit-learn: Machine learning in Python," *J. Mach. Learn. Res.*, vol. 12, pp. 2825–2830, 2011.
 
-[18] H. Schulzrinne, S. Casner, R. Frederick, and V. Jacobson, *RTP: A Transport Protocol for Real-Time Applications*, RFC 3550, IETF, July 2003.
+[18] M. A. Ferrag *et al.*, "SecureFalcon: Are we there yet in automated software vulnerability detection with LLMs?" *IEEE Trans. Softw. Eng.*, vol. 51, no. 4, pp. 1248–1265, Apr. 2025.
+
+[19] J. Prümmer, T. van Steen, and B. van den Berg, "Assessing the effect of cybersecurity training on end-users: A meta-analysis," *Comput. Secur.*, vol. 150, p. 104206, 2025.
+
+[20] D. Eastlake and A. Panitz, "Reserved top level DNS names," IETF RFC 2606, Jun. 1999.

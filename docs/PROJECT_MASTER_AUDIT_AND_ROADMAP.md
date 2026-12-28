@@ -356,10 +356,12 @@ flowchart LR
 - [x] 补齐专家面板、自定义端口、Ping 诊断与全部 4 格式导出报告（Markdown/HTML/JSON/CSV）**100% 中英双语** + 真实 CIDR 子网展示 + **脱敏分享模式（隐藏 Wi-Fi 名、MAC 尾号与家人备注）**
 - [x] 升级 `test/smoke_test.dart` 覆盖 3-Tab 全流程、脱敏/中文报告单测与 **360dp 窄屏 + 1.5x 字号零溢出无障碍测试**
 
-### Phase D：模块化知识库与移动端高价值新特性（长期演进，纯独立 App）
-- [ ] 抽离 `assets/knowledge/*.json`（含 3,000+ OUI 库与随机 MAC 显式提示徽章）与 `LanPlatformAdapter` + 协议插件体系
-- [ ] 新增 **WPA3/WPA2/WEP 与 Wi-Fi 信道拥挤检测**、**访客 Wi-Fi 二维码卡片**、**隐私脱敏报告 + 系统 Share Sheet**、**本地延迟稳定性走测**
-- [ ] 进阶：AI v3.0 时序行为模型 + 可选只读路由器 API 插件 + iOS (`NWBrowser`) 完整支持
+### Phase D：纯独立移动端 4 大旗舰特性与 OUI 强化（✅ 2026-12-28 已完成核心 4 项）
+- [x] 新增 **Wi-Fi 加密协议（WPA3 / WPA2 / WEP / OPEN）+ 2.4G/5G 信号与信道拥挤分析仪**（Android `WifiInfo.currentSecurityType` API 31+ / 兼容 Android 10–11 `ScanResult.capabilities` 回退 + `WifiRadioService` + `WifiHealthScreen` + 首页 Wi-Fi 卡一键直达）
+- [x] 新增 **访客 Wi-Fi 一键扫码二维码卡片**（`qr_flutter` 本地 ZXing 标准生成 `WIFI:T:WPA;S:...;P:...;;`，内置强密码生成器、隐藏网络开关与 IoT 隔离说明，100% 离线零上传）
+- [x] 扩展消费级 IEEE OUI 离线品牌库至 **240+ 常用路由/手机/电脑/电视/监控/智能家电 OUI**（单元测试强制校验 100% 合法单播通用前缀），并在 `DeviceDetailScreen` 为现代手机随机 MAC 显示温和的 **「隐私随机 MAC」徽章与科普提示**
+- [x] 升级 `ReportModal` 支持 **Android 原生系统分享面板（`Intent.ACTION_SEND`，零新增第三方插件）**，并与脱敏分享模式和中英双语报告联动；同步新增全套 Phase D 单元/UI/360dp×1.5x 无障碍回归测试
+- [ ] 后续长期演进（按需）：AI v3.0 时序行为模型 + 外部化 `assets/knowledge/*.json` + 可选只读路由器 API 插件 + iOS (`NWBrowser`) 支持
 
 ---
 

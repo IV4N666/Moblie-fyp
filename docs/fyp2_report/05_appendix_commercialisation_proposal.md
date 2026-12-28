@@ -1,153 +1,158 @@
-# Appendix: Commercialisation Proposal (Application-Based Project)
+# Appendix E: Commercialisation Proposal
 
-**Project ID:** FYP01-CS-T2610-885  
-**Project Title:** IoT Security Audit Tool for Home Wi-Fi Network (*Wi-Fi Security Guardian*)  
-**Prepared by:** Ivan Liew Xin Yu (`251UC250J1`)  
-**Faculty:** Faculty of Computing and Informatics, Multimedia University, Malaysia  
+*(Prepared in full compliance with `Commercialisation_Proposal_Guidelines_FCI_FYP2_T2630.pdf` — FCI FYP 2, Trimester 2630)*
+
+**Product Name:** Wi-Fi Security Guardian (`com.ivan.wifi_guardian_app`, v1.0.0+3)  
+**Project ID:** `FYP01-CS-T2610-885`  
+**Proponent:** Ivan Liew Xin Yu (`251UC250J1`), Bachelor of Computer Science (Hons) Cybersecurity  
+**Supervisor:** Mr. Khairil Bin Anuar, Faculty of Computing and Informatics, Multimedia University, Malaysia  
 
 ---
 
 ## 1. Executive Summary
 
-*Wi-Fi Security Guardian* is a standalone, privacy-first Android mobile application that helps everyday homeowners audit their home Wi-Fi networks and connected Internet of Things (IoT) devices without needing a computer, technical training, or cloud subscriptions. Modern households commonly connect 10 to 30 smart devices—such as IP cameras, smart TVs, routers, plugs, and smartphones—yet most consumers have no simple way to tell whether a device is exposing risky ports, running unencrypted management panels, or allowing unknown strangers onto the Wi-Fi.
+*Wi-Fi Security Guardian* is a standalone, zero-root, 100% offline mobile cybersecurity application that simplifies residential network auditing into a one-tap household health check. As Malaysian and global families connect more smart cameras, smart TVs, mesh routers, and IoT appliances to home Wi-Fi (TM Unifi, TIME, Maxis Fibre), everyday homeowners remain blind to exposed camera streams, weak router configurations, and unauthorised Wi-Fi piggybacking. Existing enterprise tools (Nmap, Wireshark) are too complex for consumers, while leading commercial mobile scanners (Fing) charge recurring monthly fees and upload private home inventories to cloud servers.
 
-Unlike enterprise tools such as Nmap and Wireshark, *Wi-Fi Security Guardian* runs completely offline on a standard Android phone with zero root access. It combines multi-protocol local discovery, deterministic 0–100 security scoring, guided bilingual (English and Chinese) remediation checklists, a gateway HTTPS and DNS hijack self-check, a scheduled background anti-piggybacking watchdog, and a compact 25.2 KB on-device 32-tree Random Forest v2.0 anomaly detector (99.08% test accuracy, 98.97% Macro-F1). The product adopts a freemium consumer model (free core checkup with a low-cost Pro upgrade for continuous monitoring and multi-home reporting) and an optional B2B licensing channel for Malaysian Internet Service Providers (ISPs) and smart-home retailers.
+Engineered with Flutter and a native Kotlin Android networking layer, *Wi-Fi Security Guardian* operates entirely on-device with zero cloud servers or account logins. It combines a five-stage non-root discovery engine, 33-port vulnerability auditing with anti-dilution 0–100 scoring, a 20.8 KB explainable on-device Random Forest AI classifier (v2.1, 99.29% accuracy, 99.20% Macro-F1, 11/11 anti-shortcut validation), Wi-Fi WPA3/WPA2/WEP encryption and RF channel congestion analysis, an offline Guest Wi-Fi QR card, a 274-entry universal IEEE OUI registry with Private MAC education, a background anti-piggybacking watchdog, and privacy-redacted multi-format reporting in English and Chinese. Operating under a lean zero-server **Freemium + One-Time Pro Unlock (RM 19.90)** and B2B ISP/SME licensing model, Year 1 startup costs total **RM 2,505**, achieving break-even at approximately **149 Pro users** within Months 6–8.
 
 ---
 
 ## 2. Market Analysis
 
 ### 2.1 Target Customer Segments
-1. **Primary Segment — Everyday Smart-Home Households (B2C):** Urban families, apartment residents, and young working adults in Malaysia and Southeast Asia who own Wi-Fi routers, smart TVs, baby monitors/IP cameras, and smart appliances, but lack cybersecurity expertise.
-2. **Secondary Segment — Prosumers and Small Office / Home Office (SOHO) Users:** Remote workers, freelancers, and small café or retail owners who want quick local visibility into connected devices, exposed services, and unauthorised Wi-Fi piggybacking without deploying enterprise appliances.
-3. **Tertiary Segment — Smart-Home Retailers & Local ISPs (B2B Partnerships):** Broadband providers (e.g., Unifi, TIME, Maxis Fibre) and consumer electronics chains that can bundle a lightweight home security self-check app as a value-added customer support tool to reduce router-related support calls.
+1. **Primary B2C Segment — Tech-Aware Malaysian & SEA Households:** Urban fibre-broadband families (TM Unifi, TIME, Maxis Fibre) aged 22–55 operating 8 to 30 connected devices (IP cameras, smart TVs, routers, children's phones) who value privacy and reject recurring subscription fatigue.
+2. **Secondary B2C Segment — Travellers and Renters:** Airbnb guests, hotel travellers, and student tenants seeking a quick, offline Camera Privacy Sniffer and unfamiliar-device check on shared Wi-Fi.
+3. **Tertiary B2B / Academic Segment — Independent IT Technicians, Cybersecurity Educators & Regional ISPs:** Freelance residential network installers needing bilingual privacy-redacted audit reports (`HTML/CSV/JSON`), universities teaching practical IoT security, and boutique broadband/router distributors seeking white-label customer self-check tools.
 
-### 2.2 Competitor Analysis
-Table A.1 compares *Wi-Fi Security Guardian* with current market alternatives.
+### 2.2 Competitive Analysis
+Table E.1 benchmarks *Wi-Fi Security Guardian* against established global and regional competitors.
 
-**Table A.1: Competitive Landscape Analysis**
+*Table E.1: Competitive Positioning Matrix (Malaysian and Global Market)*
 
-| Competitor | Category | Pricing Model | Key Strengths | Key Gaps / Limitations |
-| :--- | :--- | :--- | :--- | :--- |
-| **Fing** | Mobile LAN scanner | Freemium (Subscription ~RM 15–30/mo) | Large vendor database, polished UI | Requires user account & cloud telemetry; key security alerts locked behind recurring paywall |
-| **Bitdefender Home Scanner / Avast Wi-Fi Inspector** | Antivirus add-on | Bundled / Subscription | Brand recognition, basic router checks | Desktop-centric or tied to heavy antivirus suites; limited explainable AI or bilingual guidance |
-| **Nmap / Wireshark** | Enterprise CLI / DPI | Free (Open Source) | Deep technical depth | Steep learning curve; not built for mobile or non-technical families; aggressive probes can crash IoT devices |
-| **Wi-Fi Security Guardian (Ours)** | Standalone mobile audit app | Free core + affordable one-time/low-cost Pro | 100% offline privacy, zero root, 25.2 KB explainable on-device AI v2.0, bilingual Family & Expert modes, background watchdog | New market entrant requiring brand trust and Play Store visibility |
+| Dimension | Fing (Mobile) | Bitdefender / Avast Home Scanner | Ubiquiti WiFiman | Nmap / Wireshark | Wi-Fi Security Guardian |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Pricing Model** | Freemium + ~RM 15–30/mo paywall | Bundled ~RM 120–250/yr suite | Free (tied to UniFi hardware) | Free (Open Source) | **Free Core + RM 19.90 One-Time Pro** |
+| **Privacy & Cloud** | Mandatory account & cloud sync | Cloud telemetry & vendor lock-in | Partially local / UniFi cloud | 100% local | **100% Offline, Zero Account, Zero Cloud** |
+| **Non-Root Android Discovery** | Yes (cloud-assisted) | Desktop/Router agent required | Basic ping & RF scan | Root / Desktop admin needed | **Zero-Root 5-Stage + Kernel L2 ARP Oracle** |
+| **IoT Audit + Explainable AI** | Basic alerts (paid tier) | Black-box signatures | None (RF speed only) | Manual scripting only | **33 Ports + 20.8 KB RF v2.1 XAI + Checklists** |
+| **Home Wi-Fi & Guest Tools** | Limited | None | Strong RF chart | None | **WPA3/Channel Analyser + Offline Guest QR** |
+| **Local Market Fit (MY/SEA)** | English-centric | Heavyweight antivirus UI | Network enthusiast UI | Engineer CLI | **EN/中文 Bilingual + Unifi/Tapo/Xiaomi Guides** |
 
 ---
 
 ## 3. Problem Statement
 
-Consumer smart-home adoption has outpaced home cybersecurity awareness. Homeowners face four recurring problems:
-1. **Invisible Network Devices:** Users rarely know all devices currently connected to their Wi-Fi, making unauthorised piggybacking or forgotten legacy gadgets hard to notice.
-2. **Insecure Default Configurations:** Budget IP cameras, routers, and smart plugs often ship with plaintext HTTP panels, open Telnet (`:23`), unencrypted MQTT (`:1883`), or enabled UPnP (`:1900`).
-3. **Unusable Technical Tools:** Existing scanners either expose raw port dumps that confuse ordinary families or require uploading sensitive home network inventories to cloud servers.
-4. **Lack of Actionable Next Steps:** Even when a scanner flags an open port, non-technical users do not know what the risk means in plain language or how to fix it safely.
+Identified consumer segments face four practical problems:
+1. **Invisible Smart-Home Exposure:** Homeowners install budget IP cameras, smart plugs, and TV boxes without knowing whether Telnet, RTSP streams, or cleartext router admin portals remain exposed on their LAN.
+2. **Subscription Fatigue and Cloud Privacy Anxiety:** Consumers are reluctant to pay RM 180–360 per year or grant an external cloud service continuous visibility into when family members arrive home or which devices live on their network.
+3. **Intimidating Technical Outputs and False Panic:** Raw port dumps overwhelm non-technical families, while modern iOS/Android privacy-randomised MAC addresses trigger false intruder anxiety when tools fail to explain them clearly.
+4. **Slow Wi-Fi and Unsafe Guest Sharing:** Families struggle with neighbour 2.4 GHz channel interference and routinely hand out their main Wi-Fi password to visitors instead of isolating guests and IoT gadgets cleanly.
 
 ---
 
 ## 4. Unique Value Proposition
 
-*Wi-Fi Security Guardian* is the only standalone home Wi-Fi security mobile app that combines **zero-cloud privacy**, **plain-language bilingual family guidance**, and **on-device Explainable AI** in a single lightweight package:
-- **100% Local & Private:** No account sign-up, no cloud upload of home IPs/SSIDs, and zero recurring cloud API cost.
-- **Dual-Mode Design:** One tap switches between **Family Mode** (0–100 score gauge, visual checkup summary, step-by-step fix checklists) and **Expert Mode** (subnet data grid, port/banner grabber, ping jitter, ML feature telemetry).
-- **Explainable On-Device AI:** A 25.2 KB pure-JSON 32-tree Random Forest v2.0 flags abnormal device behaviour in milliseconds and explains *why* in plain language via Tree-Path Feature Attribution.
-- **Continuous Home Guard:** Anti-piggybacking baseline diffs (`NEW` stranger badges), Gateway HTTPS & DNS hijack checks, and native Android background watchdog notifications.
+*Wi-Fi Security Guardian* stands out through four practical advantages:
+- **Zero-Cloud, Zero-Subscription Privacy Guarantee:** Every discovery probe, AI inference, password generation, and report export executes 100% locally inside `com.ivan.wifi_guardian_app` with `android:allowBackup="false"`, eliminating cloud breach risk and ongoing server hosting costs.
+- **Enterprise-Grade Non-Root Visibility Made Family-Simple:** Uncovers firewalled Windows laptops and silent mobile devices on unprivileged Android 11–15 phones while presenting a single 0–100 health gauge, `#1 Top Priority Fix` card, interactive fix checklists, and reassuring Private MAC guidance.
+- **Lightweight Explainable On-Device AI (20.8 KB):** Delivers 99.29% test accuracy and 99.20% Macro-F1 across 18 features with plain-language Leaf-Risk-Weighted Tree-Path explanations—requiring zero cloud GPU APIs or native ML runtime bloat.
+- **All-in-One Everyday Utility Beyond Annual Audits:** Combining Wi-Fi encryption/RF channel congestion optimisation, one-tap offline Guest Wi-Fi QR cards, and background Watchdog alerts turns the app into a practical utility families keep installed year-round.
 
 ---
 
 ## 5. Objectives
 
-The commercialisation plan aims to achieve the following measurable objectives over 12 months post-graduation:
-1. **Public Release & Quality Verification:** Publish *Wi-Fi Security Guardian* on the Google Play Store within **Month 2** with a clean Google Play Pre-Launch Report (0 crashes across test devices) and hosted `PRIVACY_POLICY.md`.
-2. **Initial User Adoption:** Acquire **5,000+ active installs** and maintain an average store rating of **>= 4.3 / 5.0** within **Month 6** through university communities, tech forums, and organic Play Store search.
-3. **Monetisation Validation:** Achieve a **4%–6% free-to-Pro conversion rate** (200–300 paying users) by **Month 9** via an affordable one-time Pro unlock or low-cost annual pass.
-4. **Cross-Platform & B2B Expansion:** Complete iOS (`NWBrowser`) parity and initiate at least **1 pilot partnership** with a local smart-home retailer or ISP support team by **Month 12**.
+The commercialisation plan is governed by five measurable objectives:
+- **Objective 1:** Publish the signed production release (`com.ivan.wifi_guardian_app`, `.aab`) to Google Play Store within **3 months** of FYP 2 completion with zero policy rejections and a **>= 4.3/5.0** initial user rating.
+- **Objective 2:** Acquire **2,500 organic installs** within the first **12 months** across Malaysia and Southeast Asia via cybersecurity communities, tech YouTube/TikTok demos, and Google Play App Store Optimization (ASO).
+- **Objective 3:** Achieve a **>= 6% free-to-Pro conversion rate** (minimum **150 paying users** at RM 19.90 one-time unlock) to surpass the **RM 2,505** Year 1 cost break-even point by **Month 8**.
+- **Objective 4:** Establish at least **1 pilot B2B licensing or academic training partnership** (regional IT service provider, router reseller, or university cybersecurity lab) generating **RM 5,000–15,000** in Year 2.
+- **Objective 5:** Maintain **>= 99.5% crash-free session rate** (`< 0.5%` crash/error rate) across Android 10–15 devices via automated GitHub Actions CI, R8 shrinking, and Play Pre-Launch Report testing.
 
 ---
 
 ## 6. Methods and Scope of Work
 
-The commercialisation rollout builds directly on the validated Phase 2 Flutter/Dart + native Kotlin Android codebase:
-- **Technical Architecture:** Retains the zero-backend, offline-first architecture (`LocalAiForest` pure-JSON inference, native Android `ConnectivityManager`/`NsdManager`/`JobScheduler`, and automated GitHub Actions CI with `flutter analyze`, `flutter test`, and SHA-256 release signing). Because there is no central server to run 24/7, marginal infrastructure cost per additional user is near zero.
-- **Scope of Commercial Work:**
-  1. Finalise Play Console listing, Data Safety declaration, and GitHub Pages privacy policy.
-  2. Integrate Google Play Billing for optional Pro features (scheduled multi-interval watchdog profiles, unlimited historical trend exports, branded PDF/HTML audit reports, and optional read-only router API connectors).
-  3. Expand the local MAC OUI and IoT vulnerability signature catalogue quarterly via lightweight app updates.
-  4. Port the native discovery bridge to Swift for Apple App Store distribution.
+### 6.1 Solutions, Technologies, and Innovativeness
+The product is built with Flutter 3.22 (Material 3) paired with a 12-method native Kotlin Android bridge (`wifi_guardian/lan`) and only three external runtime Dart packages (`network_info_plus`, `permission_handler`, `qr_flutter`). Its technical uniqueness rests on three innovations:
+1. **DTIM-Paced Non-Root Kernel L2 ARP Oracle & 6-Protocol Naming:** Detects firewalled and silent hosts on unprivileged Android 11–15 handsets across `/24` routers and `/22` mesh networks without root access.
+2. **Debiased 20.8 KB Pure-JSON Random Forest v2.1 + Rule-Floor XAI:** Defeats shortcut learning (`11/11` anti-shortcut stress tests) and explains anomalies in English and Chinese completely offline.
+3. **Integrated Radio + Guest QR + Anti-Piggybacking Protection:** Unifies WPA3/WPA2/WEP encryption grading, 2.4/5/6 GHz channel recommendation, offline ZXing Guest Wi-Fi QR generation, 274 universal IEEE OUIs, and Android `JobScheduler` Watchdog monitoring inside a single privacy-preserving binary.
+
+### 6.2 Post-FYP Commercialisation Scope of Work
+1. **Months 1–3 (Store Hardening & Launch):** Complete Google Play closed testing (12-tester requirement), finalise Play Store screenshots/privacy listing, add Google Play Billing for Pro unlock, and publish `v1.1.0`.
+2. **Months 4–8 (Regional Growth & Localisation):** Add Bahasa Melayu (`ms`) localisation, expand offline OUI registry to 3,000+ entries via externalised JSON packs, and run Malaysian smart-home demo campaigns.
+3. **Months 9–12 (Pro Expansion & B2B Pilot):** Release optional read-only router API connectors (OpenWrt, UniFi, ASUS, TP-Link), AI v3.0 temporal anomaly profiling, and initiate iOS (`NWBrowser`) development.
 
 ---
 
 ## 7. Business Model
 
+Because the application runs 100% locally with **zero recurring cloud server, database, or LLM API bills**, gross software margin is approximately **85%** after app-store platform fees (15% Google Play reduced fee for developers under USD 1M revenue).
+
 ### 7.1 Revenue Streams
-1. **Freemium Consumer Model (Primary):**
-   - **Free Tier:** Unlimited manual Wi-Fi scans, 0–100 health score, Visual Checkup Summary, basic fix checklists, and Gateway/DNS check.
-   - **Pro Upgrade (RM 19.90 one-time or RM 9.90/year):** Automated background anti-piggybacking watchdog custom schedules, full Expert Mode diagnostics (banner grabber, jitter logs), multi-format HTML/JSON/CSV report archiving, and future router API integration.
-2. **B2B / Institutional Licensing (Secondary):** White-label or co-branded annual licensing (RM 5,000–15,000/year per partner) for smart-home installers, property managers, or regional ISP customer-care bundles.
+- **Free Core Tier (User Acquisition Engine):** 1-tap LAN discovery, 0–100 security score, basic remediation guidance, Private MAC badge, Wi-Fi encryption check, and offline Guest Wi-Fi QR card—always free and ad-free to build viral trust.
+- **Pro Family Lifetime Unlock (RM 19.90 one-time or RM 9.90/year optional support pass):** Unlocks Expert Technical HUD (Custom Port Sweep, Ping/Jitter, Engine Tuning), multi-format HTML/JSON/CSV report export with Privacy Redaction, automated 6-hour Background Watchdog alerts, and future optional Router API plugins. Net revenue per RM 19.90 purchase after 15% Play fee = **RM 16.92** (`RM 16.915`).
+- **B2B / Institutional Licensing (Year 2+):** White-label technician kits or university cybersecurity lab licences priced at **RM 5,000–15,000/year**.
 
-### 7.2 Estimated First-Year Startup & Operating Costs (Malaysia)
+### 7.2 Cost Structure and Break-Even Analysis
+Table E.2 details lean Year 1 startup expenditures and break-even economics.
 
-**Table A.2: Estimated Year 1 Cost Structure (MYR)**
+*Table E.2: Year 1 Cost Structure and Break-Even Breakdown (MYR)*
 
-| Cost Item | Estimated Cost (RM) | Notes |
-| :--- | :---: | :--- |
-| Google Play Developer Registration | 115 | One-time USD 25 fee |
-| Apple Developer Program (Month 9+) | 460 | Annual USD 99 fee for iOS expansion |
-| Domain & Landing Page Hosting | 80 | Static landing page + GitHub Pages privacy policy |
-| Digital Marketing & Store Creatives | 1,200 | Targeted social/tech community promotion (RM 100/mo) |
-| Test Devices (2–3 budget IoT gadgets + router) | 650 | Physical regression testbed |
-| **Total Estimated Year 1 Cost** | **RM 2,505** | Very low fixed overhead due to zero cloud server cost |
-
-### 7.3 Break-Even Projection
-At a net revenue of ~RM 16.90 per Pro unlock (after Google Play's 15% small-developer service fee on RM 19.90), the product reaches break-even at approximately **149 Pro users** (roughly **3,000–3,700 free installs** at a 4%–5% conversion rate), which is achievable within **Month 6 to Month 8** of public launch.
+| Cost Category | Item Description | Year 1 Cost (MYR) |
+| :--- | :--- | :---: |
+| **Platform Registration** | Google Play Console one-time developer registration (USD 25) | RM 115 |
+| **iOS Expansion Reserve** | Apple Developer Program Year 1 fee (USD 99, deferred until M9 iOS launch) | RM 460 |
+| **Web Identity & Compliance** | Custom domain for Privacy Policy & landing page (hosted free on GitHub Pages) | RM 80 |
+| **Marketing & Community** | Targeted Malaysian tech/smart-home social demos & ASO creative assets | RM 1,200 |
+| **Hardware IoT Testbed** | Additional consumer cameras/mesh routers/smart plugs for multi-vendor QA | RM 650 |
+| **Cloud Backend / AI APIs** | **None (100% offline on-device architecture)** | **RM 0** |
+| **Total Year 1 Expenditure** | | **RM 2,505** |
+| **Break-Even Calculation** | `RM 2,505 / RM 16.915 net per Pro unlock` = **149 Pro users** (~2,484 installs at 6% conversion) | **Months 6–8** |
 
 ---
 
 ## 8. Milestones and Key Metrics
 
-**Table A.3: 12-Month Commercialisation Roadmap and KPIs**
+Table E.3 defines the 12-month post-FYP execution schedule, quantitative KPIs, and evaluation methods.
 
-| Phase | Timeline | Key Milestones | Success Metrics / KPIs |
-| :--- | :---: | :--- | :--- |
-| Phase 1: Store Readiness | Months 1–2 | Google Play Console setup, Pre-Launch Report, Play Store launch | 0 crash rate, Pre-Launch Report passed, 500+ installs |
-| Phase 2: Community Growth | Months 3–6 | Bilingual marketing, user feedback iterations, quarterly OUI/CVE updates | 5,000+ installs, >= 4.3 star rating, < 1% crash-free drop |
-| Phase 3: Monetisation | Months 6–9 | Launch Pro billing tier & enhanced Expert/Watchdog features | >= 150 Pro upgrades (break-even), 4%–6% conversion |
-| Phase 4: Expansion | Months 9–12 | iOS port (`NWBrowser`), optional router API connector, B2B pilot pitch | iOS App Store release, 10,000+ total installs, 1 B2B pilot |
+*Table E.3: Twelve-Month Commercialisation Milestones and KPI Targets*
 
-Evaluation will rely on Google Play Console Vitals (crash-free sessions, ANR rate), conversion analytics (aggregate Play Billing metrics without tracking personal LAN data), and user review sentiment.
+| Timeline | Milestone & Core Activities | Target KPI / Metric | Evaluation Method |
+| :---: | :--- | :--- | :--- |
+| **M1–M2** | Google Play closed beta, Play Pre-Launch Report, Play Billing integration | 0 fatal crashes across Play Console physical-device and emulator test matrix; 12+ beta testers | Play Console Pre-Launch Report & CI |
+| **M3** | Public Google Play launch (`com.ivan.wifi_guardian_app` v1.1.0) | 300+ installs; rating `>= 4.3/5.0`; crash-free `>= 99.5%` | Google Play Console Analytics |
+| **M4–M6** | Bahasa Melayu localisation, 3,000+ OUI pack, Malaysian tech content push | 1,200 cumulative installs; 70+ Pro unlocks (~47% cost recovery) | Play Store acquisition & revenue funnel |
+| **M7–M8** | Break-even milestone & optional read-only router API beta | 2,500+ installs; **>= 149 Pro unlocks (Break-Even Achieved)** | Financial ledger vs. RM 2,505 cost |
+| **M9–M12** | AI v3.0 temporal upgrade, iOS `NWBrowser` prototype, 1 B2B/academic pilot | 4,000+ installs; 1 signed B2B/lab pilot (`RM 5,000+` pipeline) | Pilot contract & retention telemetry |
 
 ---
 
 ## 9. Project Outcome
 
-The completed commercialisation effort will transform an academic cybersecurity FYP into a self-sustaining, publicly accessible consumer mobile utility. For end users, it delivers an easy-to-understand home Wi-Fi safety checkup that respects household privacy. For the developer, it establishes a lean, zero-server software business with low break-even risk and clear expansion potential into iOS and smart-home B2B partnerships.
+The completed FYP 2 deliverable is a working, store-ready Android application (`com.ivan.wifi_guardian_app`, `v1.0.0+3`) featuring 35 Dart files (`18,985` lines), 4 native Android files (`957` lines; `899` lines of Kotlin), a 20.8 KB debiased Random Forest v2.1 classifier (99.29% accuracy, 99.20% Macro-F1, 11/11 anti-shortcut pass), seven passing automated CI test suites (including 360 × 640 dp accessibility verification), and reproducible GitHub Actions APK/AAB release packaging. This high technical readiness level directly enables rapid, low-capital commercial deployment immediately after graduation.
 
 ---
 
-## 10. SWOT Analysis
+## 10. Strength, Weakness, Opportunity, and Threat (SWOT) Analysis
 
-### Strengths
-- **Zero-Cloud Privacy Advantage:** Runs 100% locally on the smartphone (including the 7.3 KB Explainable Random Forest AI), addressing rising consumer distrust of cloud-based network scanners.
-- **Bilingual Dual-Mode UX:** Simultaneously serves non-technical families (plain-language checklists, visual summaries) and advanced users (Expert HUD, banner grabber, jitter diagnostics).
-- **Near-Zero Marginal Operating Cost:** No cloud servers or paid LLM APIs required to scale from 100 to 100,000 users.
-- **Automated Quality Pipeline:** Backed by GitHub Actions static analysis, automated unit/widget tests, and SHA-256 release verification.
+### 10.1 Strengths
+- **Differentiated Zero-Cloud Privacy Value Proposition:** Directly answers rising consumer fatigue against cloud-tethered subscription scanners while reducing ongoing cloud operating expenditure (OPEX) to **RM 0**.
+- **Distinct Technical Capability:** Combines non-root Android 11–15 L2 ARP oracle visibility, 20.8 KB debiased explainable AI v2.1, Wi-Fi encryption/channel analysis, offline Guest QR, and bilingual EN/中文 remediation in one compact APK/AAB.
+- **High Engineering Maturity:** Already hardened with R8/ProGuard, atomic per-network storage, 274 validated OUIs, Play permission rationales, and automated CI testing.
 
-### Weaknesses
-- **Android-Only Initial Launch:** iOS users cannot install the app until the Swift native discovery bridge is completed.
-- **OS Sandboxing Limits:** Modern Android/iOS MAC randomisation and deep Doze sleep modes can hide completely idle devices until they wake.
-- **Early Brand Recognition:** As a new independent app, building initial store trust requires clear privacy transparency and early community reviews.
+### 10.2 Weaknesses (Including Barriers to Entry, IP, and Inherent Risks)
+- **Platform and Brand Entry Barriers:** Entering Google Play as an independent student developer requires overcoming low initial brand recognition and strict Play Store Location/network-tool review scrutiny (mitigated via transparent pre-prompt rationales and non-offensive read-only compliance).
+- **Intellectual Property Protection Limits:** Software algorithms and open-source Flutter/scikit-learn stacks are difficult to patent under standard copyright; competitive defensibility depends on execution speed, brand trust, and curated regional knowledge bases rather than software patents.
+- **Inherent Technical Risks:** Android OS updates (Android 16+) could tighten Wi-Fi scan throttling or socket permissions, and iOS support is not yet built.
 
-### Opportunities
-- **Rapid Smart-Home Growth in Malaysia & ASEAN:** Rising adoption of budget IP cameras, mesh Wi-Fi, and smart appliances creates growing demand for simple home security checks.
-- **Privacy-Conscious Shift:** Users frustrated by subscription-heavy, account-gated scanners actively seek lightweight offline alternatives.
-- **ISP & Retailer Bundles:** Local broadband providers and smart-home sellers can adopt the tool to help customers self-diagnose Wi-Fi security and DNS issues.
+### 10.3 Opportunities
+- **Underserved Regional Market (Malaysia & SEA):** Millions of TM Unifi, TIME, and Maxis Fibre households own budget Chinese/Asian IoT gadgets (Tapo, Xiaomi, Tuya, Hikvision/Ezviz) poorly served by Western English-only enterprise apps; adding Bahasa Melayu will support wider local adoption.
+- **Reusing Technical Assets:** The reusable non-root Kotlin discovery engine, debiased Colab ML training pipeline, and bilingual vulnerability knowledge base can be packaged into B2B technician toolkits or university cybersecurity courseware with minimal marginal cost.
+- **Rising Smart-Home & Privacy Camera Awareness:** Growing public concern over hidden cameras in short-term rentals (Airbnb/hotels) creates steady consumer demand for an offline privacy sniffer.
 
-### Threats
-- **Established Competitors (Fing, Antivirus Suites):** Large incumbents have larger marketing budgets and built-in router partnerships. *Mitigation:* Differentiate aggressively on 100% offline privacy, zero mandatory accounts, bilingual simplicity, and transparent one-time pricing.
-- **Future Android OS Networking Restrictions:** Future Android releases could further restrict background scanning or local socket discovery. *Mitigation:* Rely strictly on sanctioned Android APIs (`ConnectivityManager`, `NsdManager`, `JobScheduler`, `NEARBY_WIFI_DEVICES`) rather than fragile root hacks or `/proc/net/arp`.
-
----
-
-**Reference:**  
-Microsoft Office Business Plan Templates. https://templates.office.com/en-US/Business-Plans
+### 10.4 Threats (Primary, Secondary, Future Competitors & Mitigations)
+- **Primary Competitors (Fing, Ubiquiti WiFiman):** Established consumer scanners with large marketing budgets and massive cloud device databases. *Mitigation:* Compete explicitly on **100% offline privacy, zero mandatory account, RM 19.90 one-time pricing (vs. recurring fees), and plain-language bilingual family checklists**.
+- **Secondary Competitors (ISP Built-in Router Apps — eero, TP-Link Deco, ASUS Router):** Router apps offer deep vendor-specific device control. *Mitigation:* Position *Wi-Fi Security Guardian* as **vendor-neutral** across mixed ISP ONT + third-party router setups and focus on multi-port IoT security auditing and explainable AI that router apps omit.
+- **Potential Future Competitors & OS Disruption:** Google or Apple could embed basic Wi-Fi security warnings natively into Android/iOS settings. *Mitigation:* Maintain depth in cross-vendor IoT port vulnerability remediation, camera privacy sniffing, explainable AI profiling, and privacy-redacted audit reporting that OS-level settings menus do not provide.
