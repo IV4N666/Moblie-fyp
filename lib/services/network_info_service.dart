@@ -15,6 +15,8 @@ class NetworkContext {
   final List<String> dnsServers;
   final bool isConnectedToWifi;
   final String? localDeviceModel;
+  final bool? hasFineLocation;
+  final bool? locationServiceEnabled;
 
   NetworkContext({
     required this.localIp,
@@ -29,6 +31,8 @@ class NetworkContext {
     this.dnsServers = const [],
     this.isConnectedToWifi = true,
     this.localDeviceModel,
+    this.hasFineLocation,
+    this.locationServiceEnabled,
   });
 
   static String? frequencyMhzToBand(int? mhz) {
@@ -116,17 +120,13 @@ class NetworkContext {
     return '${intToIp(net)}/$_effectivePrefix';
   }
 
+  /// True when [wifiSsid] is an actual router SSID rather than an OS redaction or placeholder.
+  bool get hasRealWifiSsid => !NetworkInfoService.isPlaceholderSsid(wifiSsid);
+
   /// Stable per-network storage bucket key isolating different Wi-Fi networks that share 192.168.1.0/24
   String get networkKey {
-    final cleanSsid = wifiSsid.trim();
-    final lowerSsid = cleanSsid.toLowerCase();
-    final hasRealSsid = cleanSsid.isNotEmpty &&
-        lowerSsid != 'home wi-fi' &&
-        lowerSsid != 'no wi-fi' &&
-        lowerSsid != '<unknown ssid>' &&
-        lowerSsid != 'unknown ssid';
-    if (hasRealSsid) {
-      return '$lowerSsid|$cidrSubnetKey';
+    if (hasRealWifiSsid) {
+      return '${wifiSsid.trim().toLowerCase()}|$cidrSubnetKey';
     }
     return 'subnet|$cidrSubnetKey';
   }
@@ -179,9 +179,22 @@ class NetworkInfoService {
   static String _unwrapSsidQuotes(String raw) {
     final s = raw.trim();
     if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-      return s.substring(1, s.length - 1);
+      return s.substring(1, s.length - 1).trim();
     }
     return s;
+  }
+
+  /// Returns true when [raw] is empty, quoted `<unknown ssid>`, `0x`, or an app placeholder.
+  static bool isPlaceholderSsid(String? raw) {
+    if (raw == null) return true;
+    final cleaned = _unwrapSsidQuotes(raw).toLowerCase();
+    return cleaned.isEmpty ||
+        cleaned == 'home wi-fi' ||
+        cleaned == 'no wi-fi' ||
+        cleaned == '<unknown ssid>' ||
+        cleaned == 'unknown ssid' ||
+        cleaned == '<unknown>' ||
+        cleaned == '0x';
   }
 
   Future<NetworkContext> getCurrentNetworkContext() async {
@@ -195,9 +208,11 @@ class NetworkInfoService {
     int? rssi;
     String? securityType;
     String? nativeModel;
+    bool? hasFineLocation;
+    bool? locationServiceEnabled;
     List<String> dnsServers = const [];
 
-    // 1. Prefer Android ConnectivityManager LinkProperties (works with ZERO Location permission!)
+    // 1. Prefer Android ConnectivityManager LinkProperties + API 31+ FLAG_INCLUDE_LOCATION_INFO WifiInfo
     final linkInfo = await AndroidLanBridge.getWifiLinkInfo();
     if (linkInfo != null) {
       final lip = linkInfo['localIp']?.toString();
@@ -207,6 +222,9 @@ class NetworkInfoService {
       final ls = linkInfo['linkSpeedMbps'];
       final r = linkInfo['rssiDbm'];
       final sec = linkInfo['securityType']?.toString().trim();
+      final rawSsid = linkInfo['wifiSsid']?.toString();
+      final fineLoc = linkInfo['hasFineLocation'];
+      final locOn = linkInfo['locationEnabled'];
       final rawDns = linkInfo['dnsServers'];
       final dm = linkInfo['deviceModel']?.toString().trim();
       if (lip != null && isPrivateLanIpv4(lip)) wifiIp = lip;
@@ -216,6 +234,11 @@ class NetworkInfoService {
       if (ls is int && ls > 0) linkSpeed = ls;
       if (r is int && r < 0 && r > -120) rssi = r;
       if (sec != null && sec.isNotEmpty) securityType = sec;
+      if (rawSsid != null && !isPlaceholderSsid(rawSsid)) {
+        wifiName = _unwrapSsidQuotes(rawSsid);
+      }
+      if (fineLoc is bool) hasFineLocation = fineLoc;
+      if (locOn is bool) locationServiceEnabled = locOn;
       if (dm != null && dm.isNotEmpty) nativeModel = dm;
       if (rawDns is List) {
         dnsServers = rawDns
@@ -236,9 +259,14 @@ class NetworkInfoService {
         submask = await _networkInfo.getWifiSubmask();
       } catch (_) {}
     }
-    try {
-      wifiName = await _networkInfo.getWifiName();
-    } catch (_) {}
+    if (wifiName == null) {
+      try {
+        final fallbackSsid = await _networkInfo.getWifiName();
+        if (fallbackSsid != null && !isPlaceholderSsid(fallbackSsid)) {
+          wifiName = _unwrapSsidQuotes(fallbackSsid);
+        }
+      } catch (_) {}
+    }
 
     if (wifiIp != null && (!isPrivateLanIpv4(wifiIp) || wifiIp == '0.0.0.0')) {
       wifiIp = null;
@@ -286,10 +314,10 @@ class NetworkInfoService {
       dnsServers: dnsServers,
       isConnectedToWifi: hasWifi,
       localDeviceModel: nativeModel,
-      wifiSsid: (wifiName != null &&
-              wifiName.isNotEmpty &&
-              wifiName != '<unknown ssid>')
-          ? _unwrapSsidQuotes(wifiName)
+      hasFineLocation: hasFineLocation,
+      locationServiceEnabled: locationServiceEnabled,
+      wifiSsid: (wifiName != null && !isPlaceholderSsid(wifiName))
+          ? wifiName
           : (hasWifi ? 'Home Wi-Fi' : 'No Wi-Fi'),
     );
   }

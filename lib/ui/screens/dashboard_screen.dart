@@ -48,7 +48,8 @@ class DashboardScreen extends StatefulWidget {
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
+class _DashboardScreenState extends State<DashboardScreen>
+    with WidgetsBindingObserver {
   final NetworkInfoService _netInfoService = NetworkInfoService();
   final ScannerService _scannerService = ScannerService();
   final HistoryService _historyService = HistoryService();
@@ -82,16 +83,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _settingsService.addListener(_onSettingsChanged);
     _loadNetworkContext();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _stopScanTicker();
     _settingsService.removeListener(_onSettingsChanged);
     _searchController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_isScanning) {
+      _loadNetworkContext();
+    }
   }
 
   void _startScanTicker() {
@@ -183,9 +193,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return res == true;
   }
 
-  Future<void> _requestLocationPermission() async {
-    final isZh = _settingsService.isChinese;
-    final proceed = await showDialog<bool>(
+  Future<void> _showWifiNameFixDialog({
+    required bool isZh,
+    required IconData icon,
+    required String title,
+    required String message,
+    required String actionLabel,
+    required Future<bool> Function() onAction,
+  }) async {
+    final open = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
@@ -193,30 +209,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
           children: [
-            const Icon(Icons.wifi_lock_rounded, color: AppColors.primaryWarm),
+            Icon(icon, color: AppColors.warnAmber),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                isZh ? '为什么需要位置权限？' : 'Why Does Android Ask for Location?',
+                title,
                 style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.deepMocha),
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.bold,
+                  color: AppColors.deepMocha,
+                ),
               ),
             ),
           ],
         ),
         content: Text(
-          isZh
-              ? 'Android 系统规定，App 必须获得“位置权限”才能读取当前连接的 Wi-Fi 名称（SSID），以便帮你区分家里和酒店网络。\n\n• 我们绝不读取、存储或上传您的 GPS 定位；\n• 此权限完全可选：即使拒绝，扫描家里所有设备与安全检测仍可正常使用。'
-              : 'Android requires Location permission solely to display your connected Wi-Fi name (SSID) so your home whitelist stays separate from hotel/public Wi-Fi.\n\n• We NEVER read, store, or upload your GPS location;\n• 100% optional: device scanning and security checks still work if you skip.',
+          message,
           style: TextStyle(
               fontSize: 12.5, color: Colors.grey.shade800, height: 1.45),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text(isZh ? '暂不开启' : 'Skip',
+            child: Text(isZh ? '稍后再说' : 'Later',
                 style: const TextStyle(color: AppColors.softBrown)),
           ),
           ElevatedButton(
@@ -226,17 +241,154 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   borderRadius: BorderRadius.circular(12)),
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text(isZh ? '允许读取 Wi-Fi 名称' : 'Allow Wi-Fi Name',
+            child: Text(actionLabel,
                 style: const TextStyle(color: Colors.white)),
           ),
         ],
       ),
     );
-    if (proceed != true || !mounted) return;
-    final status = await Permission.locationWhenInUse.request();
-    if (status.isGranted) {
-      await _loadNetworkContext();
+    if (open == true) {
+      await onAction();
     }
+  }
+
+  Future<NetworkContext?> _requestLocationPermission() async {
+    final isZh = _settingsService.isChinese;
+
+    var ctx = await _netInfoService.getCurrentNetworkContext();
+    if (!mounted) return null;
+    if (ctx.hasRealWifiSsid) {
+      _historyService.setActiveNetworkKey(ctx.networkKey);
+      setState(() => _networkContext = ctx);
+      return ctx;
+    }
+
+    PermissionStatus currentStatus = PermissionStatus.denied;
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        currentStatus = await Permission.locationWhenInUse.status;
+      } catch (_) {}
+    }
+    if (!mounted) return null;
+
+    // Play-Store-compliant rationale before invoking the OS permission dialog
+    if (!currentStatus.isGranted) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctxDlg) => AlertDialog(
+          scrollable: true,
+          backgroundColor: Colors.white,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Row(
+            children: [
+              const Icon(Icons.wifi_lock_rounded, color: AppColors.primaryWarm),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  isZh
+                      ? '为什么需要精确位置权限？'
+                      : 'Why Does Android Ask for Precise Location?',
+                  style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.deepMocha),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            isZh
+                ? 'Android 系统规定，App 必须同时满足以下 2 个条件才能读取当前 Wi-Fi 名称（SSID）与附近信道：\n\n1. 授予「精确位置」权限（不能仅选“大致位置”）；\n2. 手机下拉栏的「位置信息 / GPS」总开关处于开启状态。\n\n• 我们绝不读取、存储或上传您的 GPS 坐标；\n• 此权限完全可选：即使跳过，扫描家里所有设备与安全检测仍可正常使用。'
+                : 'Android requires BOTH of the following solely to read your connected Wi-Fi name (SSID) and nearby channel interference:\n\n1. Grant "Precise Location" (not "Approximate");\n2. Keep your phone\'s system Location toggle turned ON.\n\n• We NEVER read, store, or upload your GPS location;\n• 100% optional: device scanning and security checks still work if you skip.',
+            style: TextStyle(
+                fontSize: 12.5, color: Colors.grey.shade800, height: 1.45),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctxDlg, false),
+              child: Text(isZh ? '暂不开启' : 'Skip',
+                  style: const TextStyle(color: AppColors.softBrown)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryWarm,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: () => Navigator.pop(ctxDlg, true),
+              child: Text(isZh ? '允许读取 Wi-Fi 名称' : 'Allow Wi-Fi Name',
+                  style: const TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return _networkContext;
+    }
+
+    PermissionStatus status = currentStatus;
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        status = await Permission.locationWhenInUse.request();
+      } catch (_) {}
+    }
+
+    ctx = await _netInfoService.getCurrentNetworkContext();
+    if (!mounted) return null;
+    if (ctx.isConnectedToWifi) {
+      _historyService.setActiveNetworkKey(ctx.networkKey);
+    }
+    setState(() => _networkContext = ctx);
+
+    if (ctx.hasRealWifiSsid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh
+              ? '已识别当前 Wi-Fi：${ctx.wifiSsid}'
+              : 'Detected Wi-Fi: ${ctx.wifiSsid}'),
+          backgroundColor: AppColors.safeGreen,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return ctx;
+    }
+
+    if (ctx.locationServiceEnabled == false) {
+      await _showWifiNameFixDialog(
+        isZh: isZh,
+        icon: Icons.location_off_rounded,
+        title: isZh ? '请打开手机系统「定位开关」' : 'Turn On Phone Location Service',
+        message: isZh
+            ? '应用权限已开启，但您手机下拉栏的「位置信息 / GPS」总开关目前是关闭的。\n\nAndroid 10–15 在系统定位关闭时会强制隐藏 Wi-Fi 名称。点击下方打开系统定位开关后返回本应用，Wi-Fi 名称就会自动显示（不会上传 GPS）。'
+            : 'App permission is granted, but your phone\'s system Location toggle is currently OFF.\n\nAndroid 10–15 hides the Wi-Fi name while system Location is OFF. Turn it ON in Settings and return — your Wi-Fi name will appear automatically.',
+        actionLabel: isZh ? '打开系统定位开关' : 'Open Location Settings',
+        onAction: () => AndroidLanBridge.openLocationSettings(),
+      );
+    } else if (ctx.hasFineLocation == false ||
+        status.isPermanentlyDenied ||
+        !status.isGranted) {
+      await _showWifiNameFixDialog(
+        isZh: isZh,
+        icon: Icons.gps_fixed_rounded,
+        title: isZh ? '需要开启「精确位置」权限' : 'Precise Location Required',
+        message: isZh
+            ? 'Android 12 及以上系统要求必须开启「使用精确位置」（仅选择“大致位置”或曾拒绝授权时，系统会返回隐藏名称）。\n\n请点击下方前往应用设置 → 权限 → 位置信息 → 开启「使用精确位置」，返回后即自动识别 Wi-Fi 名称。'
+            : 'Android 12+ requires "Precise Location" to expose the Wi-Fi SSID (Approximate Location or denied permissions cause Android to hide it).\n\nTap below → Permissions → Location → enable "Use precise location", then return here.',
+        actionLabel: isZh ? '前往应用权限设置' : 'Open App Settings',
+        onAction: () => openAppSettings(),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh
+              ? '系统暂未返回 Wi-Fi 名称（可能为隐藏 SSID 或系统限制），不影响设备扫描与安全体检。'
+              : 'Android did not expose the Wi-Fi name (hidden SSID or OS policy). Device scanning still works normally.'),
+          backgroundColor: AppColors.warnAmber,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+    return ctx;
   }
 
   void _toggleDemoMode() {
@@ -762,6 +914,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
           initialSsid: _isDemoMode
               ? 'Demo-SmartHome-WiFi'
               : _networkContext?.wifiSsid,
+          gatewayIp: _isDemoMode ? '192.168.1.1' : _networkContext?.gatewayIp,
+          onDetectWifiName: _isDemoMode
+              ? null
+              : () async {
+                  final ctx = await _requestLocationPermission();
+                  return (ctx != null && ctx.hasRealWifiSsid)
+                      ? ctx.wifiSsid
+                      : null;
+                },
         ),
       ),
     );
@@ -1339,7 +1500,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         : ((ctx?.securityType ?? '').isNotEmpty ? ctx!.securityType! : null);
     final isOffline = !_isDemoMode && ctx != null && !ctx.isConnectedToWifi;
     final showLocationHelper =
-        !_isDemoMode && !isOffline && ctx?.wifiSsid == 'Home Wi-Fi';
+        !_isDemoMode && !isOffline && (ctx != null && !ctx.hasRealWifiSsid);
     final newStrangerCount = _lastDiff?.newUntrustedIps.length ?? 0;
 
     return ListView(

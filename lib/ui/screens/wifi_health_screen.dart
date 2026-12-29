@@ -20,16 +20,20 @@ class WifiHealthScreen extends StatefulWidget {
   State<WifiHealthScreen> createState() => _WifiHealthScreenState();
 }
 
-class _WifiHealthScreenState extends State<WifiHealthScreen> {
+class _WifiHealthScreenState extends State<WifiHealthScreen>
+    with WidgetsBindingObserver {
   final AppSettingsService _settingsService = AppSettingsService();
   final NetworkInfoService _netInfoService = NetworkInfoService();
+  NetworkContext? _currentContext;
   WifiRadioHealthReport? _report;
   bool _loading = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _settingsService.addListener(_onSettingsChanged);
+    _currentContext = widget.networkContext;
     if (widget.isDemoMode) {
       _report = WifiRadioService.demoReport();
       _loading = false;
@@ -40,8 +44,16 @@ class _WifiHealthScreenState extends State<WifiHealthScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _settingsService.removeListener(_onSettingsChanged);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !widget.isDemoMode && !_loading) {
+      _loadReport(refreshContext: true);
+    }
   }
 
   void _onSettingsChanged() {
@@ -66,10 +78,11 @@ class _WifiHealthScreenState extends State<WifiHealthScreen> {
       }
       final ctx = refreshContext
           ? await _netInfoService.getCurrentNetworkContext()
-          : widget.networkContext;
+          : (_currentContext ?? widget.networkContext);
       final report = await WifiRadioService.runLiveCheck(ctx);
       if (mounted) {
         setState(() {
+          _currentContext = ctx;
           _report = report;
           _loading = false;
         });
@@ -494,9 +507,13 @@ class _WifiHealthScreenState extends State<WifiHealthScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      isZh
-                          ? 'Android 系统要求开启「位置权限」后才能读取周围邻居 Wi-Fi 的信道分布（绝不读取或上传 GPS 定位）。'
-                          : 'Android requires Location permission to read nearby Wi-Fi channel interference (GPS is never read or uploaded).',
+                      _currentContext?.locationServiceEnabled == false
+                          ? (isZh
+                              ? '检测到手机系统的「位置信息 / GPS」总开关已关闭。Android 要求开启系统定位开关 + 精确位置权限，才能读取周围 Wi-Fi 信道与名称（绝不上传定位）。'
+                              : 'Your phone\'s system Location toggle is currently OFF. Android requires system Location ON + Precise Location permission to scan nearby Wi-Fi channels (GPS is never uploaded).')
+                          : (isZh
+                              ? 'Android 系统要求开启「精确位置」权限并打开系统定位开关后，才能读取周围邻居 Wi-Fi 的信道分布（绝不读取或上传 GPS 坐标）。'
+                              : 'Android requires "Precise Location" permission and system Location ON to read nearby Wi-Fi channel interference (GPS is never read or uploaded).'),
                       style: const TextStyle(
                         fontSize: 12,
                         color: AppColors.deepMocha,

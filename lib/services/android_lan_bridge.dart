@@ -40,6 +40,19 @@ class AndroidLanBridge {
     }
   }
 
+  /// Opens Android System Location Settings so users can turn on GPS/Location toggle for SSID reading.
+  static Future<bool> openLocationSettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final res = await _channel
+          .invokeMethod<bool>('openLocationSettings')
+          .timeout(const Duration(milliseconds: 1000));
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Opens native Android Share Sheet (ACTION_SEND) without any extra plugin dependency.
   static Future<bool> shareText({
     required String subject,
@@ -92,7 +105,7 @@ class AndroidLanBridge {
     try {
       final res = await _channel
           .invokeMethod<Map<Object?, Object?>>('getWifiLinkInfo')
-          .timeout(const Duration(milliseconds: 500));
+          .timeout(const Duration(milliseconds: 1200));
       return res?.map((k, v) => MapEntry(k.toString(), v));
     } catch (_) {
       return null;

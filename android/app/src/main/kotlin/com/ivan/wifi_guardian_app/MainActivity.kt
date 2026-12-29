@@ -1,18 +1,23 @@
 package com.ivan.wifi_guardian_app
 
+import android.Manifest
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.provider.Settings
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
@@ -33,6 +38,7 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -40,6 +46,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : FlutterActivity() {
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -54,6 +61,7 @@ class MainActivity : FlutterActivity() {
     }
     @Volatile private var scanCancelled = false
     @Volatile private var destroyed = false
+    @Volatile private var lastKnownSsid = ""
     private val scanSession = AtomicLong(0L)
 
     private val nsdHosts = ConcurrentHashMap<String, String>()
@@ -81,6 +89,15 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "getAppFilesDir" -> result.success(filesDir.absolutePath)
                     "getWifiSpectrumScan" -> result.success(getWifiSpectrumScan())
+                    "openLocationSettings" -> {
+                        val opened = try {
+                            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                        result.success(opened)
+                    }
                     "shareText" -> {
                         val subject = call.argument<String>("subject") ?: "Wi-Fi Security Guardian Report"
                         val text = call.argument<String>("text") ?: ""
@@ -112,7 +129,16 @@ class MainActivity : FlutterActivity() {
                         scanSession.incrementAndGet()
                         result.success(true)
                     }
-                    "getWifiLinkInfo" -> result.success(getWifiLinkInfo())
+                    "getWifiLinkInfo" -> {
+                        Thread {
+                            val info = getWifiLinkInfo(allowCallback = true)
+                            if (!destroyed) {
+                                runOnUiThread {
+                                    try { result.success(info) } catch (_: Exception) {}
+                                }
+                            }
+                        }.start()
+                    }
                     "getNsdHosts" -> result.success(HashMap(nsdHosts))
                     "setWatchdogEnabled" -> {
                         val enabled = call.argument<Boolean>("enabled") ?: false
@@ -271,7 +297,90 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
     }
 
-    private fun getWifiLinkInfo(): Map<String, Any>? {
+    private fun hasFineLocationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isLocationServiceEnabled(): Boolean {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lm.isLocationEnabled
+            } else {
+                @Suppress("DEPRECATION")
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun cleanSsid(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        var s = raw.trim()
+        if (s.length >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+            s = s.substring(1, s.length - 1).trim()
+        }
+        val lower = s.lowercase()
+        if (s.isEmpty() || lower == "<unknown ssid>" || lower == "unknown ssid" || lower == "0x" || lower == "<unknown>") {
+            return ""
+        }
+        return s
+    }
+
+    private fun queryWifiInfoViaCallback(cm: ConnectivityManager): WifiInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        val holder = AtomicReference<WifiInfo?>(null)
+        val latch = CountDownLatch(1)
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback(
+            ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO
+        ) {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val wi = caps.transportInfo as? WifiInfo
+                if (wi != null) {
+                    holder.compareAndSet(null, wi)
+                    latch.countDown()
+                }
+            }
+        }
+        return try {
+            cm.registerNetworkCallback(req, cb)
+            latch.await(450, TimeUnit.MILLISECONDS)
+            holder.get()
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+        }
+    }
+
+    private fun mapSecurityType(wi: WifiInfo): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return ""
+        return when (wi.currentSecurityType) {
+            WifiInfo.SECURITY_TYPE_OPEN -> "OPEN"
+            WifiInfo.SECURITY_TYPE_WEP -> "WEP"
+            WifiInfo.SECURITY_TYPE_PSK -> "WPA2"
+            WifiInfo.SECURITY_TYPE_SAE -> "WPA3"
+            WifiInfo.SECURITY_TYPE_OWE -> "OWE"
+            WifiInfo.SECURITY_TYPE_EAP,
+            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE,
+            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT -> "WPA-Enterprise"
+            WifiInfo.SECURITY_TYPE_WAPI_PSK,
+            WifiInfo.SECURITY_TYPE_WAPI_CERT -> "WAPI"
+            else -> ""
+        }
+    }
+
+    private fun getWifiLinkInfo(allowCallback: Boolean = false): Map<String, Any>? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
         val net = findWifiNetwork() ?: return null
@@ -284,35 +393,63 @@ class MainActivity : FlutterActivity() {
                 it.isDefaultRoute && it.gateway is Inet4Address && !(it.gateway?.hostAddress ?: "").startsWith("0.")
             }?.gateway?.hostAddress
 
+            val fineLoc = hasFineLocationPermission()
+            val locOn = isLocationServiceEnabled()
             var freqMhz = 0
             var linkSpeedMbps = 0
             var rssiDbm = 0
             var securityType = ""
+            var wifiSsid = ""
+            var bssid = ""
             try {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val callbackWi = if (allowCallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    queryWifiInfoViaCallback(cm)
+                } else {
+                    null
+                }
                 @Suppress("DEPRECATION")
-                val wi = wm?.connectionInfo
-                if (wi != null) {
+                val legacyWi = wm?.connectionInfo
+                val primaryWi = callbackWi ?: legacyWi
+                if (primaryWi != null) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        freqMhz = wi.frequency
+                        freqMhz = primaryWi.frequency
                     }
-                    linkSpeedMbps = wi.linkSpeed
-                    rssiDbm = wi.rssi
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        securityType = when (wi.currentSecurityType) {
-                            WifiInfo.SECURITY_TYPE_OPEN -> "OPEN"
-                            WifiInfo.SECURITY_TYPE_WEP -> "WEP"
-                            WifiInfo.SECURITY_TYPE_PSK -> "WPA2"
-                            WifiInfo.SECURITY_TYPE_SAE -> "WPA3"
-                            WifiInfo.SECURITY_TYPE_OWE -> "OWE"
-                            WifiInfo.SECURITY_TYPE_EAP,
-                            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE,
-                            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT -> "WPA-Enterprise"
-                            WifiInfo.SECURITY_TYPE_WAPI_PSK,
-                            WifiInfo.SECURITY_TYPE_WAPI_CERT -> "WAPI"
-                            else -> ""
+                    linkSpeedMbps = primaryWi.linkSpeed
+                    rssiDbm = primaryWi.rssi
+                    securityType = mapSecurityType(primaryWi)
+                    wifiSsid = cleanSsid(primaryWi.ssid)
+                    bssid = (primaryWi.bssid ?: "").trim()
+                }
+                if (wifiSsid.isEmpty() && legacyWi != null && legacyWi !== primaryWi) {
+                    wifiSsid = cleanSsid(legacyWi.ssid)
+                    if (bssid.isEmpty()) bssid = (legacyWi.bssid ?: "").trim()
+                    if (securityType.isEmpty()) securityType = mapSecurityType(legacyWi)
+                }
+                // Fallback: match active AP BSSID against WifiManager scanResults when direct SSID is redacted
+                if (wifiSsid.isEmpty() && fineLoc && locOn && wm != null &&
+                    bssid.isNotEmpty() && bssid != "02:00:00:00:00:00"
+                ) {
+                    try {
+                        @Suppress("DEPRECATION", "MissingPermission")
+                        val match = wm.scanResults?.firstOrNull {
+                            it.BSSID.equals(bssid, ignoreCase = true)
                         }
-                    }
+                        if (match != null) {
+                            val candidate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                match.wifiSsid?.toString()
+                            } else {
+                                @Suppress("DEPRECATION")
+                                match.SSID
+                            }
+                            wifiSsid = cleanSsid(candidate)
+                        }
+                    } catch (_: Exception) {}
+                }
+                if (wifiSsid.isNotEmpty()) {
+                    lastKnownSsid = wifiSsid
+                } else if (!allowCallback && fineLoc && locOn && lastKnownSsid.isNotEmpty()) {
+                    wifiSsid = lastKnownSsid
                 }
             } catch (_: Exception) {}
 
@@ -333,6 +470,9 @@ class MainActivity : FlutterActivity() {
                 "linkSpeedMbps" to linkSpeedMbps,
                 "rssiDbm" to rssiDbm,
                 "securityType" to securityType,
+                "wifiSsid" to wifiSsid,
+                "hasFineLocation" to fineLoc,
+                "locationEnabled" to locOn,
                 "dnsServers" to dnsList,
                 "deviceModel" to deviceModel
             )
@@ -351,14 +491,14 @@ class MainActivity : FlutterActivity() {
                 .distinctBy { it.BSSID ?: "${it.frequency}:${it.level}" }
                 .take(40)
                 .map { sr ->
-                    val ssidName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        sr.wifiSsid?.toString()?.trim('"') ?: ""
+                    val rawSsid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        sr.wifiSsid?.toString()
                     } else {
                         @Suppress("DEPRECATION")
-                        (sr.SSID ?: "")
+                        sr.SSID
                     }
                     mapOf(
-                        "ssid" to ssidName,
+                        "ssid" to cleanSsid(rawSsid),
                         "bssid" to (sr.BSSID ?: ""),
                         "freqMhz" to sr.frequency,
                         "levelDbm" to sr.level,

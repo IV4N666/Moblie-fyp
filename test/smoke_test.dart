@@ -1137,6 +1137,17 @@ void main() {
     final strongPwd = GuestWifiQrPayload.generateStrongPassword();
     expect(strongPwd.length, 12);
 
+    // SSID placeholder & Android <unknown ssid> quote-wrapping sanitization
+    expect(NetworkInfoService.isPlaceholderSsid(null), isTrue);
+    expect(NetworkInfoService.isPlaceholderSsid(''), isTrue);
+    expect(NetworkInfoService.isPlaceholderSsid('<unknown ssid>'), isTrue);
+    expect(NetworkInfoService.isPlaceholderSsid('"<unknown ssid>"'), isTrue);
+    expect(NetworkInfoService.isPlaceholderSsid('0x'), isTrue);
+    expect(NetworkInfoService.isPlaceholderSsid('Home Wi-Fi'), isTrue);
+    expect(NetworkInfoService.isPlaceholderSsid('No Wi-Fi'), isTrue);
+    expect(NetworkInfoService.isPlaceholderSsid('"IvanHome_5G"'), isFalse);
+    expect(NetworkInfoService.isPlaceholderSsid('客厅 WiFi'), isFalse);
+
     // Expanded OUI database: 220+ entries, 100% universal unicast IEEE prefixes (zero randomized MACs)
     final prefixes = VendorLookupService.ouiPrefixes.toList();
     expect(prefixes.length, greaterThanOrEqualTo(220));
@@ -1262,9 +1273,13 @@ void main() {
     await tester.tap(find.text('Guest Wi-Fi QR Card'));
     await tester.pumpAndSettle();
     expect(find.text('Demo-SmartHome-WiFi-Guest'), findsWidgets);
+    // Honest default: does not render a fake QR until password is entered or suggested
+    expect(find.text('Waiting for real router Wi-Fi details'), findsOneWidget);
     expect(find.text('New Strong Password'), findsOneWidget);
     await tester.tap(find.text('New Strong Password'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('Suggested password:'), findsOneWidget);
+    expect(find.text('Copy Password'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
 
