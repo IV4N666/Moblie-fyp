@@ -21,14 +21,16 @@ class AppStoragePaths {
   static Future<void> init() async {
     if (_testOverrideDir != null) return;
     try {
-      if (Platform.isAndroid) {
+      if (Platform.isAndroid || Platform.isIOS) {
         final nativeDir = await AndroidLanBridge.getAppFilesDir();
         if (nativeDir != null && nativeDir.isNotEmpty) {
           final targetDir = Directory(nativeDir);
           if (!targetDir.existsSync()) {
             targetDir.createSync(recursive: true);
           }
-          _migrateLegacyAndroidFiles(targetDir);
+          if (Platform.isAndroid) {
+            _migrateLegacyAndroidFiles(targetDir);
+          }
           _resolvedDir = targetDir;
           return;
         }

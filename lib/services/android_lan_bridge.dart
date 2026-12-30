@@ -7,8 +7,10 @@ import 'package:flutter/services.dart';
 class AndroidLanBridge {
   static const MethodChannel _channel = MethodChannel('wifi_guardian/lan');
 
+  static bool get _isMobileNative => Platform.isAndroid || Platform.isIOS;
+
   static Future<String?> getAppFilesDir() async {
-    if (!Platform.isAndroid) return null;
+    if (!_isMobileNative) return null;
     try {
       final res = await _channel
           .invokeMethod<String>('getAppFilesDir')
@@ -53,12 +55,12 @@ class AndroidLanBridge {
     }
   }
 
-  /// Opens native Android Share Sheet (ACTION_SEND) without any extra plugin dependency.
+  /// Opens native Android Share Sheet (ACTION_SEND) or iOS UIActivityViewController without extra plugins.
   static Future<bool> shareText({
     required String subject,
     required String text,
   }) async {
-    if (!Platform.isAndroid || text.isEmpty) return false;
+    if (!_isMobileNative || text.isEmpty) return false;
     try {
       final res = await _channel.invokeMethod<bool>('shareText', {
         'subject': subject,
@@ -71,7 +73,7 @@ class AndroidLanBridge {
   }
 
   static Future<Map<String, dynamic>?> beginLanScan() async {
-    if (!Platform.isAndroid) return null;
+    if (!_isMobileNative) return null;
     try {
       final res = await _channel
           .invokeMethod<Map<Object?, Object?>>('beginLanScan')
@@ -83,7 +85,7 @@ class AndroidLanBridge {
   }
 
   static Future<void> endLanScan({int? sessionId}) async {
-    if (!Platform.isAndroid) return;
+    if (!_isMobileNative) return;
     try {
       await _channel
           .invokeMethod('endLanScan', sessionId != null ? {'sessionId': sessionId} : null)
@@ -92,7 +94,7 @@ class AndroidLanBridge {
   }
 
   static Future<void> cancelLanScan() async {
-    if (!Platform.isAndroid) return;
+    if (!_isMobileNative) return;
     try {
       await _channel
           .invokeMethod('cancelLanScan')
@@ -101,7 +103,7 @@ class AndroidLanBridge {
   }
 
   static Future<Map<String, dynamic>?> getWifiLinkInfo() async {
-    if (!Platform.isAndroid) return null;
+    if (!_isMobileNative) return null;
     try {
       final res = await _channel
           .invokeMethod<Map<Object?, Object?>>('getWifiLinkInfo')
@@ -113,7 +115,7 @@ class AndroidLanBridge {
   }
 
   static Future<Map<String, String>> getNsdHosts() async {
-    if (!Platform.isAndroid) return const {};
+    if (!_isMobileNative) return const {};
     try {
       final res = await _channel
           .invokeMethod<Map<Object?, Object?>>('getNsdHosts')

@@ -1,0 +1,138 @@
+name: Build Unsigned iOS IPA (Experimental)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.22.x'
+          channel: 'stable'
+          cache: true
+
+      - name: Backup project files
+        run: |
+          cp pubspec.yaml /tmp/pubspec.yaml
+          cp analysis_options.yaml /tmp/analysis_options.yaml
+          cp -r lib /tmp/lib_backup
+          cp -r test /tmp/test_backup
+          cp -r assets /tmp/assets_backup
+          cp -r ios_overrides /tmp/ios_overrides_backup
+
+      - name: Scaffold iOS platform files (com.ivan.wifi_guardian_app)
+        run: flutter create . --project-name wifi_guardian_app --org com.ivan --platforms=ios --overwrite
+
+      - name: Restore project files & inject iOS Bonjour/Storage/Share bridge
+        run: |
+          cp /tmp/pubspec.yaml pubspec.yaml
+          cp /tmp/analysis_options.yaml analysis_options.yaml
+          rm -rf lib test assets
+          cp -r /tmp/lib_backup lib
+          cp -r /tmp/test_backup test
+          cp -r /tmp/assets_backup assets
+          cp /tmp/ios_overrides_backup/AppDelegate.swift ios/Runner/AppDelegate.swift
+
+          python3 - <<'PY'
+          import pathlib, plistlib
+
+          # 1. Patch Info.plist with Local Network + 8 explicit Bonjour services (0 multicast entitlement needed)
+          plist_path = pathlib.Path("ios/Runner/Info.plist")
+          with plist_path.open("rb") as f:
+              plist = plistlib.load(f)
+
+          plist["CFBundleDisplayName"] = "Wi-Fi Guardian"
+          plist["NSLocalNetworkUsageDescription"] = (
+              "Wi-Fi Security Guardian scans your home Wi-Fi locally to discover connected devices "
+              "and check for open insecure ports. Zero data ever leaves your iPhone."
+          )
+          plist["NSLocationWhenInUseUsageDescription"] = (
+              "Optional: used solely to display your connected Wi-Fi name (SSID). "
+              "GPS coordinates are never read, stored, or uploaded."
+          )
+          plist["NSBonjourServices"] = [
+              "_googlecast._tcp",
+              "_companion-link._tcp",
+              "_airplay._tcp",
+              "_hap._tcp",
+              "_smb._tcp",
+              "_http._tcp",
+              "_ipp._tcp",
+              "_matter._tcp",
+          ]
+          with plist_path.open("wb") as f:
+              plistlib.dump(plist, f)
+          print("Patched ios/Runner/Info.plist successfully.")
+
+          # 2. Switch launcher icon target to iOS-only inside this temporary macOS runner workspace
+          pubspec_path = pathlib.Path("pubspec.yaml")
+          pub = pubspec_path.read_text(encoding="utf-8")
+          pub = pub.replace("android: true", "android: false", 1)
+          if "ios: false" in pub:
+              pub = pub.replace("ios: false", "ios: true\n  remove_alpha_ios: true", 1)
+          pubspec_path.write_text(pub, encoding="utf-8")
+          print("Configured iOS-only icon generation in runner pubspec.yaml.")
+          PY
+
+      - name: Install Flutter dependencies & generate iOS App Icons
+        run: |
+          flutter pub get
+          dart run flutter_launcher_icons
+
+      - name: Configure Podfile (iOS 13.0 + permission_handler location macro) & pod install
+        run: |
+          # Trigger Flutter to generate ios/Podfile (ignore initial pre-patch pod warning if any)
+          flutter build ios --release --no-codesign --config-only || true
+          python3 - <<'PY'
+          import pathlib, re
+
+          podfile = pathlib.Path("ios/Podfile")
+          if podfile.exists():
+              text = podfile.read_text(encoding="utf-8")
+              text = re.sub(r"#\s*platform\s*:ios,\s*'[^']+'", "platform :ios, '13.0'", text)
+              text = re.sub(r"platform\s*:ios,\s*'12\.0'", "platform :ios, '13.0'", text)
+              macro_patch = (
+                  "    flutter_additional_ios_build_settings(target)\n"
+                  "    target.build_configurations.each do |config|\n"
+                  "      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '13.0'\n"
+                  "      config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= [\n"
+                  "        '$(inherited)',\n"
+                  "        'PERMISSION_LOCATION=1',\n"
+                  "      ]\n"
+                  "    end"
+              )
+              if "PERMISSION_LOCATION=1" not in text and "flutter_additional_ios_build_settings(target)" in text:
+                  text = text.replace("    flutter_additional_ios_build_settings(target)", macro_patch, 1)
+              podfile.write_text(text, encoding="utf-8")
+              print("Patched ios/Podfile successfully.")
+          PY
+          cd ios
+          pod install --repo-update
+
+      - name: Build Unsigned iOS Release (.app -> .ipa)
+        run: |
+          set -o pipefail
+          flutter build ios --release --no-codesign 2>&1 | tee /tmp/ios_build.log
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r -q Wi-Fi-Security-Guardian-v1.0.0-iOS-unsigned.ipa Payload
+          shasum -a 256 Wi-Fi-Security-Guardian-v1.0.0-iOS-unsigned.ipa > Wi-Fi-Security-Guardian-v1.0.0-iOS-unsigned.ipa.sha256
+          ls -lh Wi-Fi-Security-Guardian-v1.0.0-iOS-unsigned.ipa
+          cat Wi-Fi-Security-Guardian-v1.0.0-iOS-unsigned.ipa.sha256
+
+      - name: Upload Unsigned iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Wi-Fi-Security-Guardian-iOS-IPA
+          path: |
+            build/ios/ipa/Wi-Fi-Security-Guardian-v1.0.0-iOS-unsigned.ipa
+            build/ios/ipa/Wi-Fi-Security-Guardian-v1.0.0-iOS-unsigned.ipa.sha256

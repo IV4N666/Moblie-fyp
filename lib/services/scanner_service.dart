@@ -194,6 +194,8 @@ class ScannerService {
 
   bool _isScanCancelled = false;
 
+  bool get wasCancelled => _isScanCancelled;
+
   void cancelScan() {
     _isScanCancelled = true;
     AndroidLanBridge.cancelLanScan();

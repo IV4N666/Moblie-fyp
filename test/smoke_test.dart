@@ -1148,6 +1148,39 @@ void main() {
     expect(NetworkInfoService.isPlaceholderSsid('"IvanHome_5G"'), isFalse);
     expect(NetworkInfoService.isPlaceholderSsid('客厅 WiFi'), isFalse);
 
+    // Scan History snapshot serialization, legacy JSON compatibility & chronological diff engine
+    final legacyEntry = AuditHistoryEntry.fromJson({
+      'score': 80,
+      'timestamp': '2026-12-20T10:00:00.000',
+      'totalDevices': 4,
+      'riskyDevices': 1,
+      'wifiSsid': 'Legacy-WiFi',
+    });
+    expect(legacyEntry.hasDeviceDetails, isFalse);
+    expect(legacyEntry.wifiSsid, 'Legacy-WiFi');
+
+    final demoHist = HistoryService.demoHistoryEntries();
+    expect(demoHist.length, 2);
+    // Pass in reverse chronological order to verify automatic older->newer ordering
+    final diff = HistoryService.compareScans(demoHist[1], demoHist[0]);
+    expect(diff.scoreDelta, 24);
+    expect(diff.deviceCountDelta, 1);
+    expect(diff.riskyCountDelta, -2);
+    expect(diff.addedDevices.map((d) => d.ip).toSet(),
+        {'192.168.1.88', '192.168.1.94'});
+    expect(diff.removedDevices.map((d) => d.ip).toSet(), {'192.168.1.62'});
+    final routerDiff =
+        diff.changedDevices.firstWhere((c) => c.after.ip == '192.168.1.1');
+    expect(routerDiff.closedPorts, containsAll([23, 80, 1900]));
+    expect(routerDiff.scoreDelta, 40);
+    expect(routerDiff.fixedVulns.length, 2);
+
+    // Round-trip JSON serialization preserves saved device snapshots
+    final roundTripped = AuditHistoryEntry.fromJson(demoHist[1].toJson());
+    expect(roundTripped.devices.length, demoHist[1].devices.length);
+    expect(roundTripped.subnet, '192.168.1.0/24');
+    expect(roundTripped.wifiBand, '5 GHz');
+
     // Expanded OUI database: 220+ entries, 100% universal unicast IEEE prefixes (zero randomized MACs)
     final prefixes = VendorLookupService.ouiPrefixes.toList();
     expect(prefixes.length, greaterThanOrEqualTo(220));
@@ -1249,8 +1282,29 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
 
-    // 4. Switch to Protect tab -> Gateway & DNS, Watchdog toggle, Visual Checkup Summary & Report Modal
+    // 4. Switch to Protect tab -> Scan History & Compare, Gateway & DNS, Wi-Fi Health, Guest QR, Watchdog
     await tester.tap(find.text('Protect'));
+    await tester.pumpAndSettle();
+
+    await reveal(find.text('Scan History & Compare'), 120);
+    await tester.tap(find.text('Scan History & Compare'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved Scans (2)'), findsOneWidget);
+    // Tap latest scan card -> opens detail sheet with expandable devices
+    await tester.tap(find.text('Demo-SmartHome-WiFi').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Saved Devices (7)'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+    // Tap Latest-vs-Previous diff card -> opens full comparison sheet
+    await tester.tap(find.textContaining('Changes vs Previous'));
+    await tester.pumpAndSettle();
+    expect(find.text('Network Scan Comparison'), findsOneWidget);
+    expect(find.text('Joined / New Devices (2)'), findsOneWidget);
+    expect(find.text('Left / Offline Devices (1)'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
     await tester.pumpAndSettle();
 
     await reveal(find.text('Gateway & DNS Self-Check'), 140);
@@ -1420,11 +1474,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    // Phase D narrow-screen 1.5x verification on Wi-Fi Health & Guest QR screens
+    // Verify Scan History & Compare screen at 360dp @ 1.5x font scale
     final protectScroll = find
         .byWidgetPredicate(
             (w) => w is Scrollable && w.axisDirection == AxisDirection.down)
         .first;
+    final historyTile = find.text('Scan History & Compare');
+    await tester.scrollUntilVisible(historyTile, 160, scrollable: protectScroll);
+    await tester.ensureVisible(historyTile);
+    await tester.pumpAndSettle();
+    await tester.tap(historyTile);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.textContaining('Changes vs Previous'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // Phase D narrow-screen 1.5x verification on Wi-Fi Health & Guest QR screens
     final wifiHealthTile = find.text('Wi-Fi Encryption & Channels');
     await tester.scrollUntilVisible(wifiHealthTile, 160, scrollable: protectScroll);
     await tester.ensureVisible(wifiHealthTile);

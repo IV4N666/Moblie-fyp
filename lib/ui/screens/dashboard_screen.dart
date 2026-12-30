@@ -20,6 +20,7 @@ import 'device_detail_screen.dart';
 import 'expert_dashboard_view.dart';
 import 'guest_wifi_qr_screen.dart';
 import 'hidden_camera_screen.dart';
+import 'scan_history_screen.dart';
 import 'scan_summary_screen.dart';
 import 'security_tips_screen.dart';
 import 'wifi_health_screen.dart';
@@ -546,6 +547,24 @@ class _DashboardScreenState extends State<DashboardScreen>
                     },
                   ),
                   const Divider(height: 16),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.history_rounded,
+                        color: AppColors.primaryWarm),
+                    title: Text(
+                      isZh ? '扫描历史与网络对比' : 'Scan History & Compare',
+                      style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.deepMocha),
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded,
+                        color: AppColors.softBrown),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _openScanHistoryScreen();
+                    },
+                  ),
                   if (_hasCompletedScan)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
@@ -808,18 +827,27 @@ class _DashboardScreenState extends State<DashboardScreen>
       );
 
       ScanDiffResult? diff;
+      final bool scanCompletedCleanly =
+          results.isNotEmpty && !_scannerService.wasCancelled;
       if (results.isNotEmpty) {
-        _historyService.recordAudit(
-          score: audit.overallScore,
-          totalDevices: results.length,
-          riskyDevices: results.where((d) => d.hasIssues).length,
-          wifiSsid: ctx.wifiSsid,
-        );
+        if (scanCompletedCleanly) {
+          _historyService.recordAudit(
+            score: audit.overallScore,
+            totalDevices: results.length,
+            riskyDevices: results.where((d) => d.hasIssues).length,
+            wifiSsid: ctx.wifiSsid,
+            subnet: ctx.cidrSubnetKey,
+            networkKey: ctx.networkKey,
+            wifiBand: ctx.wifiBandLabel,
+            securityType: ctx.securityType,
+            devices: results,
+          );
+        }
         diff = _historyService.evaluateAndUpdateBaseline(
           results,
-          persistUpdate: true,
+          persistUpdate: scanCompletedCleanly,
         );
-        if (_settingsService.watchdogEnabled) {
+        if (scanCompletedCleanly && _settingsService.watchdogEnabled) {
           AndroidLanBridge.syncWatchdogBaseline(
             _historyService.knownSafeIps.toList(),
             homeSubnet: ctx.cidrSubnetKey,
@@ -926,6 +954,16 @@ class _DashboardScreenState extends State<DashboardScreen>
         ),
       ),
     );
+  }
+
+  Future<void> _openScanHistoryScreen() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ScanHistoryScreen(isDemoMode: _isDemoMode),
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
   void _openScanSummary() {
@@ -1695,6 +1733,28 @@ class _DashboardScreenState extends State<DashboardScreen>
                     ),
                   ),
                 ],
+                if (_isDemoMode || _historyService.history.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  TextButton.icon(
+                    onPressed: _openScanHistoryScreen,
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.primaryWarm,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      minimumSize: const Size(44, 34),
+                    ),
+                    icon: const Icon(Icons.history_rounded, size: 16),
+                    label: Text(
+                      isZh
+                          ? '扫描历史与对比 (${_isDemoMode ? 2 : _historyService.history.length}) ›'
+                          : 'Scan History (${_isDemoMode ? 2 : _historyService.history.length}) ›',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -2348,6 +2408,8 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   Widget _buildProtectTab(bool isZh) {
     final watchdogOn = _settingsService.watchdogEnabled;
+    final savedScanCount =
+        _isDemoMode ? 2 : _historyService.history.length;
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       children: [
@@ -2371,6 +2433,20 @@ class _DashboardScreenState extends State<DashboardScreen>
                 : 'Device breakdown, priority fixes & new-stranger diff',
             onTap: _openScanSummary,
           ),
+        _buildProtectCard(
+          icon: Icons.history_rounded,
+          iconColor: AppColors.primaryWarm,
+          iconBg: AppColors.warmCream,
+          title: isZh ? '扫描历史与网络对比' : 'Scan History & Compare',
+          subtitle: savedScanCount > 0
+              ? (isZh
+                  ? '已保存 $savedScanCount 次成功扫描 • 点开查看详情或对比变动'
+                  : '$savedScanCount saved scan(s) • Tap for details or compare diffs')
+              : (isZh
+                  ? '自动保存每次成功扫描，支持对比新增设备与端口变化'
+                  : 'Saves every completed scan to compare network changes'),
+          onTap: _openScanHistoryScreen,
+        ),
         _buildProtectCard(
           icon: Icons.videocam_outlined,
           iconColor: AppColors.dangerRed,

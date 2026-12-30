@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../services/app_settings_service.dart';
 import '../../services/network_info_service.dart';
@@ -507,13 +508,17 @@ class _WifiHealthScreenState extends State<WifiHealthScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _currentContext?.locationServiceEnabled == false
+                      Platform.isIOS
                           ? (isZh
-                              ? '检测到手机系统的「位置信息 / GPS」总开关已关闭。Android 要求开启系统定位开关 + 精确位置权限，才能读取周围 Wi-Fi 信道与名称（绝不上传定位）。'
-                              : 'Your phone\'s system Location toggle is currently OFF. Android requires system Location ON + Precise Location permission to scan nearby Wi-Fi channels (GPS is never uploaded).')
-                          : (isZh
-                              ? 'Android 系统要求开启「精确位置」权限并打开系统定位开关后，才能读取周围邻居 Wi-Fi 的信道分布（绝不读取或上传 GPS 坐标）。'
-                              : 'Android requires "Precise Location" permission and system Location ON to read nearby Wi-Fi channel interference (GPS is never read or uploaded).'),
+                              ? 'Apple iOS 系统出于隐私政策，禁止第三方 App 扫描周边邻居 Wi-Fi 信道；局域网设备扫描、安全评分、AI 异常检测、历史对比与访客二维码均可在 iPhone 上正常使用。'
+                              : 'Apple iOS restricts third-party apps from scanning nearby Wi-Fi channels. LAN device scanning, scoring, on-device AI, scan history & Guest QR all work normally on iPhone.')
+                          : (_currentContext?.locationServiceEnabled == false
+                              ? (isZh
+                                  ? '检测到手机系统的「位置信息 / GPS」总开关已关闭。Android 要求开启系统定位开关 + 精确位置权限，才能读取周围 Wi-Fi 信道与名称（绝不上传定位）。'
+                                  : 'Your phone\'s system Location toggle is currently OFF. Android requires system Location ON + Precise Location permission to scan nearby Wi-Fi channels (GPS is never uploaded).')
+                              : (isZh
+                                  ? 'Android 系统要求开启「精确位置」权限并打开系统定位开关后，才能读取周围邻居 Wi-Fi 的信道分布（绝不读取或上传 GPS 坐标）。'
+                                  : 'Android requires "Precise Location" permission and system Location ON to read nearby Wi-Fi channel interference (GPS is never read or uploaded).')),
                       style: const TextStyle(
                         fontSize: 12,
                         color: AppColors.deepMocha,
@@ -521,6 +526,7 @@ class _WifiHealthScreenState extends State<WifiHealthScreen>
                       ),
                     ),
                     if (!widget.isDemoMode &&
+                        !Platform.isIOS &&
                         widget.onRequestLocationPermission != null) ...[
                       const SizedBox(height: 10),
                       ElevatedButton.icon(
